@@ -44,7 +44,9 @@ def test_serves_page_and_health(server):
     _, url = server
     with urllib.request.urlopen(url + "/", timeout=5) as page:
         assert page.headers["Content-Type"].startswith("text/html")
-        assert b"Pi-Con" in page.read()
+        html = page.read()
+        assert b"Pi-Con" in html
+        assert b"prefers-color-scheme: light" not in html
     with urllib.request.urlopen(url + "/healthz", timeout=5) as health:
         assert health.read() == b"ok"
 
