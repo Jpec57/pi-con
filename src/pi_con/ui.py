@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import hashlib
 import logging
 import queue
 import re
@@ -21,6 +22,32 @@ logger = logging.getLogger(__name__)
 KEEPALIVE_SECONDS = 15
 KEY_PATTERN = re.compile(r"[A-Za-z0-9_\-.]{20,400}")  # what API keys look like; also rejects pasted whitespace or newlines
 MODEL_PATTERN = re.compile(r"[A-Za-z0-9_\-.:/]{0,80}")
+PHOTO_FULLSCREEN_CSS_SHA256 = "930c2b2a135a8ab8502d1a6768691f89c015d878fae75848e344ecad5c68b375"
+PHOTO_FULLSCREEN_CSS_URL = "/static/photo-fullscreen.css"
+
+
+def _load_page_and_photo_css(wake_phrase: str, boot_id: str) -> tuple[bytes, bytes | None]:
+    page = files("pi_con").joinpath("static/index.html").read_text(encoding="utf-8")
+    try:
+        photo_css = files("pi_con").joinpath("static/photo-fullscreen.css").read_bytes()
+    except FileNotFoundError:
+        photo_css = None
+    if photo_css is not None and hashlib.sha256(photo_css).hexdigest() != PHOTO_FULLSCREEN_CSS_SHA256:
+        logger.error("Ignoring photo fullscreen stylesheet with unexpected SHA-256")
+        photo_css = None
+    if photo_css is not None:
+        if page.count("</head>") != 1 or PHOTO_FULLSCREEN_CSS_URL in page:
+            logger.error("Ignoring photo fullscreen stylesheet: HTML insertion point is ambiguous")
+            photo_css = None
+        else:
+            page = page.replace(
+                "</head>",
+                f'<link rel="stylesheet" href="{PHOTO_FULLSCREEN_CSS_URL}"></head>',
+                1,
+            )
+    literal = json.dumps(wake_phrase).replace("<", "\\u003c")
+    page = page.replace('"{{WAKE_PHRASE}}"', literal).replace('"{{BOOT_ID}}"', json.dumps(boot_id))
+    return page.encode(), photo_css
 
 
 class UiServer(ThreadingHTTPServer):
@@ -54,10 +81,8 @@ class UiServer(ThreadingHTTPServer):
         self.on_listen = on_listen
         self.actions = actions or {}
         self.debug_info = debug_info
-        page = files("pi_con").joinpath("static/index.html").read_text(encoding="utf-8")
-        literal = json.dumps(wake_phrase).replace("<", "\\u003c")  # a JS string literal that cannot close the <script>
         self.boot = str(int(time.time() * 1000))  # changes at every start: an open page compares it and reloads itself (a deploy ships new JavaScript)
-        self.page = page.replace('"{{WAKE_PHRASE}}"', literal).replace('"{{BOOT_ID}}"', json.dumps(self.boot)).encode()
+        self.page, self.photo_fullscreen_css = _load_page_and_photo_css(wake_phrase, self.boot)
 
 
 class _Handler(BaseHTTPRequestHandler):
@@ -71,6 +96,8 @@ class _Handler(BaseHTTPRequestHandler):
             self._send(200, "text/plain; charset=utf-8", self.server.boot.encode())
         elif path == "/healthz":
             self._send(200, "text/plain; charset=utf-8", b"ok")
+        elif path == PHOTO_FULLSCREEN_CSS_URL and self.server.photo_fullscreen_css is not None:
+            self._send(200, "text/css; charset=utf-8", self.server.photo_fullscreen_css)
         elif path == "/debug":
             body = json.dumps(self.server.debug_info() if self.server.debug_info else {}).encode()
             self._send(200, "application/json", body)
