@@ -149,6 +149,7 @@ Phase 6: hardening — healthchecks, structured logs, restart policy, update flo
 
 ## Log
 
+- **2026-12-13** — The web UI now always uses its dark palette, regardless of the browser or operating system theme.
 - **2026-09-20** — Container crashed at startup with `ValueError: Could not open .../alexa_v0.1.tflite`. Root cause: the `openwakeword` wheel contains no model files and `Model()` tried to load all pretrained models. Fixed with `models.py` (download-if-missing, single model, explicit tflite/onnx backend) and a build-time download in the Dockerfile. Added detection cooldown, `--verbose` score logging, deploy script and CI workflow.
 - **2026-09-20** — Owner confirmed: Pi 4 or 5 (64-bit), home LAN, French, no mic yet, free local STT (sherpa suggested), orders both local and via an LLM API. Recorded requirements, target architecture, STT options and mic guide above.
 - **2026-09-20** — Owner answers: CI should not need paid services, plain SSH preferred; hardware is a **Pi 4**; spoken replies wanted; actions/LLM later. Asked for Docker run steps and a screen showing detected words. Added event bus, web UI (SSE), `--wav` replay, compose override for Mac, port mapping in Docker/deploy. Found and fixed a real bug during the end-to-end run: numpy `float32` scores were not JSON-serialisable and broke the UI stream (regression test added). Deploy job in CI made manual-only.
