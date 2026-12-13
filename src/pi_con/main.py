@@ -31,6 +31,8 @@ def main() -> None:
     parser.add_argument("--verbose", action="store_true", help="Log live wake word scores to help tune the threshold")
     parser.add_argument("--test-skill", metavar="TEXT", help="Show which skill a spoken sentence would trigger, then exit (no microphone needed)")
     parser.add_argument("--ask", metavar="TEXT", help="Ask the AI (needs an API key) as if it was said: prints the answer and the tool calls WITHOUT running them")
+    parser.add_argument("--chatgpt-login", action="store_true", help="Sign in with ChatGPT so that AI mode uses your plan instead of an API key, then exit")
+    parser.add_argument("--chatgpt-logout", action="store_true", help="Forget the ChatGPT sign-in, then exit")
     parser.add_argument("--provider", choices=("openai", "anthropic"), help="Provider for --ask (default: the saved one)")
     parser.add_argument("--transcribe", metavar="WAV", help="Show what the local speech-to-text understands in a WAV file (e.g. a recording downloaded from the UI), then exit")
     parser.add_argument("--say", metavar="TEXT", help="Speak TEXT with the configured voice and speaker, then exit (tests the spoken replies)")
@@ -48,6 +50,20 @@ def main() -> None:
     log_ring = RingLogHandler()
     logging.getLogger().addHandler(log_ring)
     settings = load_settings(args.config)
+    from .ai.chatgpt import ChatGPTPlan
+    plan = ChatGPTPlan()
+    if args.chatgpt_logout:
+        plan.sign_out()
+        print("Signed out. AI mode uses the API key again, if there is one.")
+        return
+    if args.chatgpt_login:
+        from .ai.providers import ProviderError
+        try:
+            plan.login()
+            print(f"Signed in. Models on your plan: {', '.join(plan.fetch_models()) or 'none listed'}")
+        except (ProviderError, OSError) as error:
+            parser.exit(1, f"Sign-in failed: {error}\n")
+        return
     if args.test_skill is not None:
         from .skills import load_skills, rank
         ranked = rank(args.test_skill, load_skills(settings.skills_file))[:3]
@@ -63,7 +79,7 @@ def main() -> None:
         from .skills import load_skills
         ask_bus = EventBus()
         from .secrets import SecretStore
-        state = AiState(ask_bus, settings.ai or {}, path=os.devnull, store=SecretStore(".state/secrets.json"))
+        state = AiState(ask_bus, settings.ai or {}, path=os.devnull, store=SecretStore(".state/secrets.json"), plan=plan)
         provider = args.provider or state.provider
         if provider not in state.configured():
             parser.error(f"no API key for {provider}: save one in the settings panel of the UI, or set {'OPENAI_API_KEY' if provider == 'openai' else 'ANTHROPIC_API_KEY'} in .env")
@@ -126,7 +142,7 @@ def main() -> None:
     from .ai.state import AiState
     from .secrets import SecretStore
     store = SecretStore(".state/secrets.json")  # keys saved from the UI; .env values are the defaults
-    ai_state = AiState(bus, settings.ai or {}, store=store)
+    ai_state = AiState(bus, settings.ai or {}, store=store, plan=plan)
     cloud_stt: dict = {}  # (key, model) -> transcriber, rebuilt when either is changed in the UI
 
     def cloud_transcribe():
@@ -161,11 +177,19 @@ def main() -> None:
         bus, PiperSynthesizer(voice_dir, voice), enabled=bool(tts_settings.get("enabled", False)),
         output_device=tts_settings.get("output_device"), voice=voice,
     )
-    router = Router(bus, settings.skills_file, cameras, ha, settings.skill_threshold, fallback, speaker=speaker)
+    from .bluetooth import BluetoothSpeakers
+    bluetooth = BluetoothSpeakers(bus)
+    memory = None
+    if (settings.memory or {}).get("enabled", False):
+        from .memory import Memory
+        memory = Memory(settings.memory.get("dir", "memory"))
+        memory.start(bus)
+    router = Router(bus, settings.skills_file, cameras, ha, settings.skill_threshold, fallback, speaker=speaker, bluetooth=bluetooth, memory=memory)
+    router.skills()  # loads them now, which also writes the skill catalogue
     from .ai.conversation import AiAssistant
     from .tools import build_tools as build_ai_tools
     router.ai = AiAssistant(
-        bus, ai_state, lambda: build_ai_tools(router, cameras, ha, router.skills, "ai"),
+        bus, ai_state, lambda: build_ai_tools(router, cameras, ha, router.skills, "ai", memory), memory=memory,
         history_turns=int((settings.ai or {}).get("history_turns", 6)),
     )
     router.start()
@@ -189,12 +213,14 @@ def main() -> None:
         from .ui import start_ui
         start_ui(
             bus, settings.ui_port, on_listen=listener.request_listen,
-            actions={"restart-audio": listener.request_audio_restart, "restart-app": restart_process},
+            actions={"listen/stop": listener.request_stop, "restart-audio": listener.request_audio_restart, "restart-app": restart_process},
             wake_phrase=settings.wake_phrase,
             ha=ha,
             ai_state=ai_state, mcp=mcp_server, speaker=speaker,
             recordings=recordings, on_record=listener.request_recording,
             local_stt=local_stt,
+            bluetooth=bluetooth,
+            memory=memory,
             cameras=cameras,
             debug_info=lambda: {**debug.snapshot(), "log": list(log_ring.lines)},
         )

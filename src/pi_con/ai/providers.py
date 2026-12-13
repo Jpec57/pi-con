@@ -8,6 +8,8 @@ from ..tools import Tool
 
 logger = logging.getLogger(__name__)
 
+PLAN_LIMIT_CODE = "subscription_sharing_usage_limit_exceeded"
+PLAN_LIMIT = "your ChatGPT plan's usage limit is reached: see https://chatgpt.com/settings/usage"
 MAX_STEPS = 4  # model <-> tool round trips for one spoken sentence
 
 
@@ -72,67 +74,86 @@ class AnthropicProvider:
 
 
 class OpenAIProvider:
-    name = "openai"
+    """OpenAI Responses API: our tools plus, when enabled, the built-in web search."""
 
-    def __init__(self, api_key: str, model: str, max_tokens: int = 1024) -> None:
+    name = "openai"
+    plan = False  # True when paid by the ChatGPT plan
+
+    def __init__(self, api_key: str | Callable[[], str], model: str, max_tokens: int = 1024, web_search: bool = True, plan: bool = False) -> None:
         import openai
+
+        self.plan = plan  # paid by the owner's ChatGPT plan (api_key then returns a fresh access token), not by an API key
 
         self._openai = openai
         self.client = openai.OpenAI(api_key=api_key)
-        self.model, self.max_tokens = model, max_tokens
+        self.model, self.max_tokens, self.web_search = model, max_tokens, web_search
 
     def run(self, system: str, past: list[tuple[str, str]], text: str, tools: list[Tool], execute: Execute, on_text: Callable[[str], None]) -> str:
         o = self._openai
         self.last_usage = {"input": 0, "output": 0}
-        messages: list[dict] = [{"role": "system", "content": system}]
-        messages += [m for user, reply in past for m in ({"role": "user", "content": user}, {"role": "assistant", "content": reply})]
-        messages.append({"role": "user", "content": text})
-        specs = [{"type": "function", "function": {"name": t.name, "description": t.description, "parameters": t.schema}} for t in tools]
+        self.last_sources: list[dict] = []  # web pages the answer was built from
+        items: list[dict] = [m for user, reply in past for m in ({"role": "user", "content": user}, {"role": "assistant", "content": reply})]
+        items.append({"role": "user", "content": text})
+        specs: list[dict] = [{"type": "function", "name": t.name, "description": t.description, "parameters": t.schema, "strict": False} for t in tools]
+        if self.web_search:
+            specs.append({"type": "web_search", "search_context_size": "low"})
         spoken: list[str] = []
         try:
             for _ in range(MAX_STEPS):
-                stream = self.client.chat.completions.create(
-                    model=self.model, messages=messages, stream=True, max_completion_tokens=self.max_tokens,
-                    stream_options={"include_usage": True},  # the last chunk carries the token counts
-                    reasoning_effort="none",  # a spoken answer: speed over deliberation (and tools need it off on this model)
+                stream = self.client.responses.create(
+                    model=self.model, instructions=system, input=items, stream=True, store=False,
+                    **({} if self.plan else {"max_output_tokens": self.max_tokens}),  # refused on plan usage
+                    reasoning={"effort": "none"},  # a spoken answer: speed over deliberation
                     **({"tools": specs} if specs else {}),
+                    **({"include": ["web_search_call.action.sources"]} if self.web_search else {}),
                 )
-                content: list[str] = []
-                calls: dict[int, dict] = {}
-                for chunk in stream:
-                    usage = getattr(chunk, "usage", None)
-                    if usage is not None:
-                        self.last_usage["input"] += int(getattr(usage, "prompt_tokens", 0) or 0)
-                        self.last_usage["output"] += int(getattr(usage, "completion_tokens", 0) or 0)
-                    if not chunk.choices:
-                        continue
-                    delta = chunk.choices[0].delta
-                    if delta.content:
-                        content.append(delta.content)
-                        on_text(delta.content)
-                    for call in delta.tool_calls or []:
-                        entry = calls.setdefault(call.index, {"id": "", "name": "", "arguments": ""})
-                        entry["id"] = call.id or entry["id"]
-                        if call.function:
-                            entry["name"] += call.function.name or ""
-                            entry["arguments"] += call.function.arguments or ""
-                spoken += content
+                final, done = None, []
+                for event in stream:
+                    if event.type == "response.output_text.delta":
+                        spoken.append(event.delta)
+                        on_text(event.delta)
+                    elif event.type == "response.output_item.done":
+                        done.append(event.item)
+                    elif event.type in ("response.completed", "response.incomplete", "response.failed"):
+                        final = event.response
+                    elif event.type == "error":
+                        raise ProviderError(f"OpenAI error: {event.message}")
+                if final is None or final.status == "failed":
+                    error = getattr(final, "error", None)
+                    if getattr(error, "code", None) == PLAN_LIMIT_CODE:
+                        raise ProviderError(PLAN_LIMIT)
+                    raise ProviderError(f"OpenAI error: {getattr(error, 'message', 'the answer was cut off')}")
+                if final.usage is not None:
+                    self.last_usage["input"] += int(final.usage.input_tokens or 0)
+                    self.last_usage["output"] += int(final.usage.output_tokens or 0)
+                output = done or final.output  # on ChatGPT plan usage the completed response comes with an empty output
+                for item in output:
+                    if item.type == "web_search_call":  # pages consulted, for answers that cite none inline
+                        for source in getattr(getattr(item, "action", None), "sources", None) or []:
+                            if url := getattr(source, "url", None):
+                                self.last_sources.append({"title": "", "url": url})
+                    if item.type == "message":
+                        for part in item.content:
+                            for note in getattr(part, "annotations", None) or []:
+                                if note.type == "url_citation":
+                                    self.last_sources.append({"title": note.title, "url": note.url})
+                calls = [item for item in output if item.type == "function_call"]
                 if not calls:
                     break
-                messages.append({"role": "assistant", "content": "".join(content) or None, "tool_calls": [
-                    {"id": c["id"], "type": "function", "function": {"name": c["name"], "arguments": c["arguments"] or "{}"}} for c in calls.values()
-                ]})
-                for c in calls.values():
+                for call in calls:
                     try:
-                        args = json.loads(c["arguments"] or "{}")
+                        args = json.loads(call.arguments or "{}")
                     except ValueError:
                         args = {}
-                    messages.append({"role": "tool", "tool_call_id": c["id"], "content": execute(c["name"], args)})
+                    items.append({"type": "function_call", "call_id": call.call_id, "name": call.name, "arguments": call.arguments or "{}"})
+                    items.append({"type": "function_call_output", "call_id": call.call_id, "output": execute(call.name, args)})
         except o.AuthenticationError as error:
             raise ProviderError("OpenAI refused the API key (OPENAI_API_KEY)") from error
         except o.NotFoundError as error:
             raise ProviderError(f"OpenAI model '{self.model}' not found: change it in config/settings.json") from error
         except o.RateLimitError as error:
+            if getattr(error, "code", None) == PLAN_LIMIT_CODE:
+                raise ProviderError(PLAN_LIMIT) from error
             raise ProviderError("OpenAI rate limit or no credit left") from error
         except o.APIStatusError as error:
             raise ProviderError(f"OpenAI error {error.status_code}: {error.message}") from error

@@ -8,7 +8,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 PROVIDERS = ("openai", "anthropic")
-CONTROL_TYPES = ("ai_mode", "ai_provider", "tts_mode", "reply", "hide_picture")  # always handled locally, even in AI mode, so the owner can leave it by voice
+CONTROL_TYPES = ("ai_mode", "ai_provider", "tts_mode", "reply", "hide_picture", "bluetooth", "memory_show", "memory_hide")  # always handled locally, even in AI mode, so the owner can leave it by voice
 ACTION_FIELDS = {  # action type -> required fields
     "camera": ("camera",),
     "camera_hide": (),
@@ -17,7 +17,10 @@ ACTION_FIELDS = {  # action type -> required fields
     "ai_mode": ("mode",),
     "ai_provider": ("provider",),
     "tts_mode": ("mode",),
+    "bluetooth": ("mode",),
     "hide_picture": (),  # removes the picture on screen; local even in AI mode, so a stray model call cannot be the only way
+    "memory_show": (),  # opens the memory browser on screen; optional "folder"
+    "memory_hide": (),
     "reply": ("text",),  # a canned answer: a sentence, or a list of variants of which one is picked at random
 }
 
@@ -77,6 +80,8 @@ def parse_skills(data: object) -> tuple[Skill, ...]:
                 raise ValueError(f"{label}: 'end' must be true or false (true = the conversation is over: stop listening after this answer)")
         if action["type"] == "tts_mode" and action["mode"] not in ("on", "off"):
             raise ValueError(f"{label}: 'mode' must be on or off")
+        if action["type"] == "bluetooth" and action["mode"] not in ("status", "connect", "disconnect", "pair"):
+            raise ValueError(f"{label}: 'mode' must be status, connect, disconnect or pair")
         if action["type"] == "ai_provider" and action["provider"] not in PROVIDERS:
             raise ValueError(f"{label}: 'provider' must be one of {', '.join(PROVIDERS)}")
         if action["type"] == "ha_service" and action["service"].count(".") != 1:

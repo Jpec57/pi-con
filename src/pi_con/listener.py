@@ -61,6 +61,7 @@ class WakeWordListener:
         self.transcriber = transcriber
         self.muted = muted or (lambda: False)  # true while the assistant speaks: it must not hear itself
         self._listen_requested = threading.Event()
+        self._stop_requested = threading.Event()
         self._followup_wait = 0.0
         self.recordings = recordings  # recordings.RecordingStore or None
         self._record_seconds = 0.0
@@ -77,6 +78,11 @@ class WakeWordListener:
         if getattr(self.transcriber, "diagnostic_busy", False):
             return False
         self._listen_requested.set()
+        return True
+
+    def request_stop(self) -> bool:
+        """Stop listening and throw away what was being said (used by the UI)."""
+        self._stop_requested.set()
         return True
 
     def request_followup(self, seconds: float) -> bool:
@@ -285,6 +291,18 @@ class WakeWordListener:
                     continue
                 if self.capture_rate != self.settings.sample_rate:  # resample here, not in the audio callback
                     frame = to_model_rate(frame, self.capture_rate, self.settings.sample_rate)
+                if self._stop_requested.is_set():
+                    self._stop_requested.clear()
+                    self._listen_requested.clear()
+                    test_until = test_until and time.monotonic()  # a microphone test ends early and is kept
+                    if utterance is not None:
+                        cancel = getattr(utterance, "cancel", None)
+                        if cancel is not None:
+                            cancel()
+                        utterance, wait, self._followup_wait, heard = None, 0.0, 0.0, []
+                        self.bus.publish("capture", persist=False, active=False, cancelled=True)
+                        self.model.reset()
+                        continue
                 if utterance is None and self.muted():
                     self.model.reset()
                     continue

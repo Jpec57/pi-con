@@ -115,3 +115,23 @@ Every significant decision, newest status last in each entry. **Accepted** is in
 - **Context:** a stray word in the follow-up window made the model call `hide_camera`, which also closed the picture, so pictures seemed to vanish. The picture sat under the chat with only a small close button.
 - **Decision:** the picture is a full-screen overlay above everything. Camera-hide events no longer touch it. It is removed by the X, a tap, Escape, a hard-wired local voice command ("enlève l'image", a `hide_picture` control skill that works in AI mode and that Needle can also trigger), the model's own `hide_image` tool, or by showing another picture or a camera.
 - **Consequences:** "ferme la vidéo" now closes only the camera. Status: **Accepted**.
+
+### D-25 Bluetooth speaker: "connected" means PipeWire can play on it (2026-12-13)
+- **Decision:** `bluetooth.py` drives `bluetoothctl` and `pactl`; the UI polls `GET /bluetooth`; status, connect, disconnect and pair are local skills (also in AI mode). Pairing never chooses between several new speakers.
+- **Why:** BlueZ can report `Connected: yes` with no audio output at all (seen on the Pi with `Salon`). Standard tools avoid a new dependency.
+- **Consequences:** Linux only (the indicator stays hidden on the Mac). Status: **Accepted**.
+
+### D-26 Memory is a folder of Markdown notes, opened with Obsidian (2026-12-13)
+- **Context:** the master plan asks for complete conversations, structured memories, projects, tasks and a skill catalogue, readable and correctable by a human. It suggested SQLite as a first idea.
+- **Decision:** plain Markdown files are the only store, with French folder names; search scans the files. Structured notes are written by the model through tools during the conversation (no separate extraction call).
+- **Consequences:** editable by hand and in Obsidian, nothing to re-index; word matching only, and a SQLite FTS index would be the next step if it gets slow. In AI mode recalled excerpts leave the Pi. Status: **Accepted**.
+
+### D-27 Web search, screen cards, and pictures only on request (2026-12-13)
+- **Context:** asked for the weather, the assistant had no way to search and showed a picture of the town instead.
+- **Decision:** OpenAI moves to the Responses API with built-in web search; a `show_on_screen` card with two fixed map embeds; `show_image` is withheld unless the sentence asks to see something.
+- **Consequences:** searches cost extra; a picture request phrased without those words gets no picture. No free-form iframe. Status: **Accepted**.
+
+### D-28 OpenAI answers can be paid by the ChatGPT plan (2026-12-13)
+- **Context:** OpenAI opened plan usage to locally hosted apps on 2026-09-29; this replaces the 2026-10-18 finding that subscriptions cannot be used.
+- **Decision:** implement its sign-in; once signed in, the plan is used and the key is never a silent fallback.
+- **Consequences:** preview feature, and OpenAI's docs do not say whether a private project qualifies; transcription still needs the key. Status: **Accepted**.

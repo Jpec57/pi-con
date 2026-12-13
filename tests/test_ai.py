@@ -7,14 +7,14 @@ from types import SimpleNamespace as NS
 import numpy as np
 import pytest
 
-from pi_con.ai.conversation import AiAssistant
+from pi_con.ai.conversation import AiAssistant, spoken_answer
 from pi_con.ai.providers import AnthropicProvider, OpenAIProvider, ProviderError
 from pi_con.ai.state import AiState
 from pi_con.events import EventBus
 from pi_con.router import Router
 from pi_con.skills import parse_skills
 from pi_con.stt import CloudUtterance
-from pi_con.tools import Tool
+from pi_con.tools import Tool, embed_url
 from pi_con.ui import start_ui
 
 SETTINGS = {"default_provider": "anthropic", "providers": {"anthropic": {"model": "m-a"}, "openai": {"model": "m-o"}}}
@@ -120,15 +120,16 @@ def test_history_is_dropped_after_idle_and_bounded(keys, tmp_path, monkeypatch):
 def test_provider_errors_become_a_notice_not_a_crash(keys, tmp_path):
     ai, live, _ = assistant(keys, tmp_path, FakeProvider(error=ProviderError("Anthropic refused the API key")))
     assert ai.ask("salut") == ""
-    assert any("refused the API key" in e.get("message", "") for e in events(live))
+    seen = events(live)
+    assert any("refused the API key" in e.get("message", "") for e in seen) and any(e["type"] == "say" for e in seen)
     ai2, live2, _ = assistant(keys, tmp_path, FakeProvider(error=RuntimeError("boom")))
     assert ai2.ask("salut") == "" and any("failed" in e.get("message", "") for e in events(live2))
 
 
-def test_a_tool_only_turn_posts_no_empty_bubble(keys, tmp_path):
+def test_an_empty_answer_is_still_said(keys, tmp_path):
     ai, live, _ = assistant(keys, tmp_path, FakeProvider(reply=""))
-    ai.ask("montre rabbit")
-    assert "ai_reply" not in [e["type"] for e in events(live)]
+    assert "reformuler" in ai.ask("montre rabbit")
+    assert [e["text"] for e in events(live) if e["type"] == "ai_reply"] == [ai.ask("encore")]
 
 
 # ---- providers against fake SDK clients ---------------------------------------------------------------------------
@@ -179,23 +180,62 @@ def test_anthropic_errors_are_mapped():
         provider.run("s", [], "x", [], lambda n, a: "", lambda t: None)
 
 
-def chunk(content=None, calls=None):
-    return NS(choices=[NS(delta=NS(content=content, tool_calls=calls))])
+def response(output, status="completed"):
+    return NS(type=f"response.{status}", response=NS(status=status, output=output, usage=NS(input_tokens=10, output_tokens=2)))
 
 
-def test_openai_streamed_tool_round_trip():
-    first = [chunk(calls=[NS(index=0, id="c1", function=NS(name="show_camera", arguments='{"camera":'))]),
-             chunk(calls=[NS(index=0, id=None, function=NS(name=None, arguments='"rabbit"}'))])]
-    second = [chunk(content="C'est "), chunk(content="fait."), NS(choices=[])]
+def test_openai_streamed_tool_round_trip_with_web_sources():
+    call = NS(type="function_call", call_id="c1", name="show_camera", arguments='{"camera": "rabbit"}')
+    cited = NS(annotations=[NS(type="url_citation", title="Météo", url="https://example.org/m")])
+    first = [response([NS(type="web_search_call"), call])]
+    second = [NS(type="response.output_text.delta", delta="C'est "), NS(type="response.output_text.delta", delta="fait."),
+              response([NS(type="message", content=[cited])])]
     sent = []
     provider = OpenAIProvider.__new__(OpenAIProvider)
-    provider._openai, provider.model, provider.max_tokens = __import__("openai"), "m", 100
-    provider.client = NS(chat=NS(completions=NS(create=lambda **kw: sent.append(kw) or iter([first, second][len(sent) - 1]))))
+    provider._openai, provider.model, provider.max_tokens, provider.web_search = __import__("openai"), "m", 100, True
+    provider.client = NS(responses=NS(create=lambda **kw: sent.append(kw) or iter([first, second][len(sent) - 1])))
     executed, spoken = [], []
-    reply = provider.run("sys", [], "montre rabbit", [TOOL], lambda n, a: executed.append((n, a)) or "shown", spoken.append)
+    reply = provider.run("sys", [("a", "b")], "montre rabbit", [TOOL], lambda n, a: executed.append((n, a)) or "shown", spoken.append)
     assert reply == "C'est fait." and executed == [("show_camera", {"camera": "rabbit"})] and spoken == ["C'est ", "fait."]
-    assert sent[0]["messages"][0] == {"role": "system", "content": "sys"} and sent[0]["tools"][0]["function"]["name"] == "show_camera"
-    assert sent[1]["messages"][-1] == {"role": "tool", "tool_call_id": "c1", "content": "shown"}
+    assert sent[0]["instructions"] == "sys" and [t["type"] for t in sent[0]["tools"]] == ["function", "web_search"]
+    assert sent[1]["input"][-1] == {"type": "function_call_output", "call_id": "c1", "output": "shown"}
+    assert provider.last_sources == [{"title": "Météo", "url": "https://example.org/m"}] and provider.last_usage == {"input": 20, "output": 4}
+
+
+def test_openai_plan_usage_sends_tool_calls_only_as_stream_items():
+    call = NS(type="function_call", call_id="c1", name="show_camera", arguments="{}")
+    first = [NS(type="response.output_item.done", item=call), response([])]
+    second = [NS(type="response.output_text.delta", delta="Voilà."), response([])]
+    sent = []
+    provider = OpenAIProvider.__new__(OpenAIProvider)
+    provider._openai, provider.model, provider.max_tokens, provider.web_search, provider.plan = __import__("openai"), "m", 100, False, True
+    provider.client = NS(responses=NS(create=lambda **kw: sent.append(kw) or iter([first, second][len(sent) - 1])))
+    executed = []
+    assert provider.run("s", [], "x", [TOOL], lambda n, a: executed.append(n) or "ok", lambda c: None) == "Voilà."
+    assert executed == ["show_camera"] and "max_output_tokens" not in sent[0]
+
+
+def test_a_picture_is_offered_only_when_asked_to_see_something(keys, tmp_path):
+    offered = []
+
+    class Recorder(FakeProvider):
+        def run(self, system, past, text, tools, execute, on_text):
+            offered.append([t.name for t in tools])
+            return "ok"
+
+    picture = Tool("show_image", "", {}, lambda a: "")
+    ai, _, _ = assistant(keys, tmp_path, Recorder(), (picture,))
+    for sentence in ("quel temps fait-il à Sarreguemines ?", "montre-moi Sarreguemines", "et la tour Eiffel ?", "merci", "quelle heure est-il"):
+        ai.ask(sentence)
+    assert [bool(names) for names in offered] == [False, True, True, False, False]
+
+
+@pytest.mark.parametrize("view", ["weather", "map"])
+def test_embeds_are_built_from_coordinates_only(view):
+    assert embed_url(view, "49.11", 7.07).startswith(("https://embed.windy.com/", "https://www.openstreetmap.org/"))
+    for bad in ((view, "x", 1), (view, 100, 1), (view, float("nan"), 1), (view, None, None), ("https://evil.example", 1, 1)):
+        with pytest.raises(ValueError):
+            embed_url(*bad)
 
 
 # ---- routing -----------------------------------------------------------------------------------------------------
@@ -321,3 +361,11 @@ def test_ai_endpoints(keys, tmp_path):
     finally:
         server.shutdown()
         server.server_close()
+
+
+def test_a_card_never_replaces_the_spoken_answer():
+    card = "- Maintenant : **5 °C**, pluie\n- Maximum : 8 °C"
+    assert spoken_answer("La météo est affichée à l’écran.", card) == "Maintenant : 5 °C, pluie. Maximum : 8 °C."
+    assert spoken_answer("", card).startswith("Maintenant")
+    assert spoken_answer("Il fait 5 degrés, c'est affiché.", card) == "Il fait 5 degrés, c'est affiché."
+    assert spoken_answer("La météo est affichée.", "") == "La météo est affichée."

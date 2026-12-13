@@ -379,6 +379,10 @@ class WorkerUtterance:
         self.started = time.monotonic()
         self.needs_finalization = False
 
+    def cancel(self):
+        with self.manager._lock:
+            self.manager._utterance_active = False  # the worker starts afresh at the next "new" command
+
     def accept(self, frame):
         try:
             response = self.worker.request({"command": "frame", "pcm": frame.astype("int16", copy=False).tobytes()})

@@ -16,6 +16,7 @@ These documents describe **how it is built and why**. For how to run it, see [`.
 | [08 Deployment and operations](08-deployment-and-operations.md) | Deploy, the systemd service, state files, known operational traps |
 | [09 Decision log](09-decision-log.md) | Every significant decision: context, choice, consequences, status |
 | [10 Transcription: options and how to decide](10-transcription-options.md) | The current bottleneck: hypotheses, candidate fixes, how to measure |
+| [11 Memory](11-memory.md) | The long-term memory: the Obsidian vault, what is written, what is recalled |
 
 ## Conventions used in these documents
 

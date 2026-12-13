@@ -22,6 +22,10 @@
   "followup_seconds": 10,
   "recordings_keep": 5,
   "mcp_port": 8765,
+  "memory": {
+    "enabled": true,
+    "dir": "memory"
+  },
   "tts": {
     "enabled": true,
     "voice": "fr_FR-siwis-medium",
@@ -32,6 +36,8 @@
     "default_provider": "openai",
     "history_turns": 6,
     "max_output_tokens": 1024,
+    "web_search": true,
+    "use_chatgpt_plan": true,
     "cloud_stt": true,
     "providers": {
       "anthropic": {

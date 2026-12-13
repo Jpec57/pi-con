@@ -20,11 +20,12 @@ class AiState:
     Options saved from the UI win over `config/settings.json`, which stays the default.
     """
 
-    def __init__(self, bus: EventBus, ai_settings: dict, path: str | Path = ".state/ai.json", store: SecretStore | None = None) -> None:
+    def __init__(self, bus: EventBus, ai_settings: dict, path: str | Path = ".state/ai.json", store: SecretStore | None = None, plan=None) -> None:
         self.bus = bus
         self.settings = ai_settings
         self.path = Path(path)
         self.store = store or SecretStore(None)
+        self.plan = plan  # chatgpt.ChatGPTPlan or None: OpenAI paid by the ChatGPT plan instead of a key
         self.mode = False
         # What goes to the model: "vocal" = the audio of each sentence is uploaded to OpenAI for a better transcription (when a
         # key exists), "text" = only the text the on-device model transcribed (no audio leaves the Pi). settings.json "cloud_stt"
@@ -36,7 +37,10 @@ class AiState:
         self.reconcile()
 
     def configured(self) -> list[str]:
-        return [name for name in PROVIDERS if self.store.get(KEY_ENV[name])]
+        return [name for name in PROVIDERS if self.store.get(KEY_ENV[name]) or (name == "openai" and self.uses_plan())]
+
+    def uses_plan(self) -> bool:
+        return self.plan is not None and bool(self.settings.get("use_chatgpt_plan", True)) and self.plan.signed_in()
 
     def default_model(self, name: str) -> str:
         return str(self.settings.get("providers", {}).get(name, {}).get("model", ""))
@@ -56,11 +60,12 @@ class AiState:
 
     def fingerprint(self, name: str) -> tuple[str, str]:
         """Changes when the key or model of a provider changes, so cached clients are rebuilt."""
-        return self.store.get(KEY_ENV[name]), self.model(name)
+        account = self.plan.account() if name == "openai" and self.uses_plan() else ""
+        return f"chatgpt:{account}" if account else self.store.get(KEY_ENV[name]), self.model(name)
 
     def snapshot(self) -> dict:
         return {
-            "mode": self.mode, "input": self.input, "provider": self.provider,
+            "mode": self.mode, "input": self.input, "provider": self.provider, "plan": self.uses_plan(),
             "providers": [{"name": n, "configured": n in self.configured(), "model": self.model(n)} for n in PROVIDERS],
         }
 

@@ -13,7 +13,7 @@ An optional mode in which every sentence (except a few local controls) goes to a
 
 | | OpenAI | Anthropic |
 |---|---|---|
-| API | Chat Completions, streaming | Messages API, streaming |
+| API | Responses, streaming, web search | Messages API, streaming |
 | Default model | `gpt-6-luna` (settings.json) | `claude-sonnet-5-5` (settings.json) |
 | Speed settings | `reasoning_effort="none"` | `effort: low` |
 | Token counts | `stream_options.include_usage` | `usage` of the final message |
@@ -67,3 +67,27 @@ Minimal MCP over HTTP POST, stateless, on `127.0.0.1:8765`, path `/mcp/<MCP_TOKE
 ## Not verified
 
 The full loop with real keys has been exercised on the Pi (tool calls such as `show_image` and `hide_camera` appear in its logs). The Anthropic path has not been run against the real API from this project: no Anthropic key is configured on the Pi.
+
+## Web search and screen cards (2026-12-13)
+
+OpenAI uses the Responses API with the built-in `web_search` tool (`"web_search": true` in the `ai` block of `settings.json`; set it to `false` to turn it off). No plugin is needed. The Claude provider has no web search yet.
+
+`show_on_screen` puts a card on the screen (title, short text, optionally a live OpenStreetMap or Windy weather map built from coordinates). Source pages are listed under the answer and in the card; OpenAI's weather feed has no page to link.
+
+Relevance: the system prompt forbids acting just to do something, and `show_image` is only offered when the sentence (or the one before) contains a word such as "montre", "affiche", "voir", "image" or "photo" (`wants_picture` in `ai/conversation.py`).
+
+The screen cannot embed any web page: most sites refuse to be framed, and a model-chosen address would let a malicious page found by search send your data away.
+
+Web pages are untrusted input to a model that also has memory and home-control tools. The prompt tells it not to follow instructions found there, which is not a guarantee.
+
+## Using the ChatGPT plan instead of the API key (2026-12-13)
+
+`./scripts/chatgpt-login.sh` signs the Pi in with OpenAI's ["Sign in with ChatGPT"](https://developers.openai.com/siwc/token-sharing-open-source) flow (a preview for locally hosted apps): it runs on the Pi through an SSH tunnel, you open the printed address on your computer and allow Pi-Con to use your plan. `--logout` disconnects. Code: `ai/chatgpt.py`; tokens in `.state/chatgpt.json` (mode 600), refreshed automatically.
+
+On plan usage the `response.completed` event has an empty `output`: tool calls and sources are read from the `response.output_item.done` events. The header shows "Forfait ChatGPT" while AI mode is on and the plan is used.
+
+The card only supports the voice: it stays above the listening button (not a blocking dialog), and a reply that only announces it is replaced by the card's content (`spoken_answer`). A question always gets a spoken answer: "C'est fait." if only a tool ran, an apology if there is no text or the provider fails.
+
+While signed in, OpenAI answers count against the plan's limits and the API key is **not** used for them, even when a limit is reached. The bubble shows "forfait ChatGPT". The model list is the plan's own: `providers.openai.model` if the plan has it, else `plan_model`, else the first listed. `"use_chatgpt_plan": false` goes back to the key.
+
+Audio transcription is not covered by plans: **AI vocal still bills the API key**. Use AI text to stay entirely on the plan. A sign-in unused for 30 days expires.

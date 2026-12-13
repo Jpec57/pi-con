@@ -32,7 +32,7 @@ class Router:
     The file is re-read when it changes, so skills can be added on the Pi without restarting. LLM fallback comes later.
     """
 
-    def __init__(self, bus: EventBus, skills_path: str | Path, cameras: dict[str, str], ha: HomeAssistant | None, threshold: float, fallback: NeedleFallback | None = None, ai=None, speaker=None) -> None:
+    def __init__(self, bus: EventBus, skills_path: str | Path, cameras: dict[str, str], ha: HomeAssistant | None, threshold: float, fallback: NeedleFallback | None = None, ai=None, speaker=None, bluetooth=None, memory=None) -> None:
         self.bus = bus
         self.skills_path = Path(skills_path)
         self.cameras = cameras
@@ -41,6 +41,8 @@ class Router:
         self.fallback = fallback
         self.ai = ai  # AiAssistant or None
         self.speaker = speaker  # tts.Speaker or None
+        self.bluetooth = bluetooth  # bluetooth.BluetoothSpeakers or None
+        self.memory = memory  # memory.Memory or None: keeps the skill catalogue in step
         self._skills: tuple[Skill, ...] = ()
         self._loaded_mtime = -1.0
 
@@ -55,6 +57,8 @@ class Router:
             try:
                 self._skills = load_skills(self.skills_path)
                 logger.info("Loaded %d skills from %s", len(self._skills), self.skills_path)
+                if self.memory is not None:
+                    self.memory.sync_skills(self._skills)
             except (ValueError, OSError) as error:  # json.JSONDecodeError is a ValueError
                 logger.error("Cannot load %s: %s", self.skills_path, error)
                 self._notify(f"Skills file ignored: {error}")
@@ -72,7 +76,7 @@ class Router:
         if match is not None:
             logger.info("Skill '%s' (heard %r, matched %r, score %.2f)", match.skill.name, text, match.phrase, match.score)
             self._notify(f"✓ {match.skill.name}")
-            self._run(match.skill)
+            self._run(match.skill, text)
             return True
         ranked = rank(text, skills)
         logger.info("No skill matched %r (closest: %s)", text, f"{ranked[0].skill.name} {ranked[0].score:.2f}" if ranked else "none")
@@ -84,7 +88,7 @@ class Router:
         self._run(chosen)
         return True
 
-    def run_skill(self, skill: Skill) -> str:
+    def run_skill(self, skill: Skill, heard: str = "") -> str:
         """Run a skill's action and say what happened (also used by the MCP server, which hands the text to the assistant)."""
         action = skill.action
         try:
@@ -101,7 +105,7 @@ class Router:
                 self._say(skill)
                 return "Camera closed"
             if action["type"] in CONTROL_TYPES:
-                return self._control(action)
+                return self._control(action, heard)
             if action["type"] == "command":
                 run_command(action["command"])
                 self._say(skill)
@@ -125,10 +129,22 @@ class Router:
         if skill.say:
             self.bus.publish("say", persist=False, text=skill.say)  # read aloud by the Speaker when the option is on
 
-    def _control(self, action: dict) -> str:
+    def _control(self, action: dict, heard: str = "") -> str:
+        if action["type"] == "bluetooth":
+            message = self.bluetooth.request(action["mode"], heard) if self.bluetooth else "Bluetooth indisponible"
+            self.bus.publish("ai_reply", text=message, provider="local", end=True)
+            return message
         if action["type"] == "hide_picture":
             self.bus.publish("image_hide", persist=False)  # the only things that remove a picture: this, its X, a click, Escape, a new picture or camera
             return "Image retirée"
+        if action["type"] in ("memory_show", "memory_hide"):
+            if self.memory is None:
+                message = "Mémoire désactivée"
+                self._notify(message)
+                return message
+            show = action["type"] == "memory_show"
+            self.bus.publish("memory", persist=False, action="show" if show else "hide", path=str(action.get("folder", "")))
+            return "Mémoire affichée" if show else "Mémoire fermée"
         if action["type"] == "reply":
             message = canned_reply(action)
             self.bus.publish("ai_reply", text=message, provider="local", end=bool(action.get("end")))  # shown as an answer and read aloud when voice is on

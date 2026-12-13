@@ -381,7 +381,7 @@ def test_reply_carries_the_tokens_and_the_price_when_known():
     assert replies[1]["usage"] == {"input": 1200, "output": 80}  # no price configured: tokens only
 
 
-def test_tokens_are_reported_even_when_the_turn_only_used_a_tool():
+def test_tokens_are_reported_even_when_the_answer_is_empty():
     from pi_con.ai.conversation import AiAssistant
     from pi_con.ai.state import AiState
 
@@ -393,7 +393,7 @@ def test_tokens_are_reported_even_when_the_turn_only_used_a_tool():
 
     bus = EventBus()
     AiAssistant(bus, AiState(bus, {}, path="/dev/null"), lambda: [], provider_factory=lambda name: Client()).ask("montre rabbit", "openai")
-    assert any("300 in / 20 out" in e.get("message", "") for e in bus.subscribe()[1])
+    assert any(e.get("usage") == {"input": 300, "output": 20} and e.get("text") for e in bus.subscribe()[1])
 
 
 def test_providers_add_up_the_usage_of_every_round_trip():
@@ -401,24 +401,19 @@ def test_providers_add_up_the_usage_of_every_round_trip():
 
     from pi_con.ai.providers import OpenAIProvider
 
-    def chunk(content=None, usage=None, calls=None):
-        choices = [NS(delta=NS(content=content, tool_calls=calls))] if (content or calls) else []
-        return NS(choices=choices, usage=usage)
+    def done(output, input, output_tokens):
+        usage = NS(input_tokens=input, output_tokens=output_tokens)
+        return NS(type="response.completed", response=NS(status="completed", output=output, usage=usage))
 
-    call = NS(index=0, id="c1", function=NS(name="t", arguments="{}"))
-    streams = iter([
-        [chunk(calls=[call]), chunk(usage=NS(prompt_tokens=100, completion_tokens=10))],
-        [chunk("Voilà."), chunk(usage=NS(prompt_tokens=150, completion_tokens=5))],
-    ])
+    call = NS(type="function_call", call_id="c1", name="t", arguments="{}")
+    streams = iter([[done([call], 100, 10)], [NS(type="response.output_text.delta", delta="Voilà."), done([], 150, 5)]])
     provider = OpenAIProvider.__new__(OpenAIProvider)
     provider._openai = __import__("openai")
-    provider.model, provider.max_tokens = "m", 100
-    seen = {}
-    provider.client = NS(chat=NS(completions=NS(create=lambda **kw: seen.update(kw) or next(streams))))
+    provider.model, provider.max_tokens, provider.web_search = "m", 100, False
+    provider.client = NS(responses=NS(create=lambda **kw: next(streams)))
     tool = type("Tool", (), {"name": "t", "description": "", "schema": {}})()
     assert provider.run("s", [], "x", [tool], lambda n, a: "ok", lambda c: None) == "Voilà."
     assert provider.last_usage == {"input": 250, "output": 15}
-    assert seen["stream_options"] == {"include_usage": True}
 
 
 # ---- recordings: hear back what the speech-to-text received -------------------------------------------------------

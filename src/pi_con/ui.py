@@ -42,11 +42,15 @@ class UiServer(ThreadingHTTPServer):
         recordings=None,
         on_record: Callable[[float], bool] | None = None,
         local_stt=None,
+        bluetooth=None,
+        memory=None,
     ) -> None:
         super().__init__(address, _Handler)
         self.recordings = recordings  # recordings.RecordingStore or None
+        self.memory = memory  # memory.Memory or None
         self.on_record = on_record
         self.local_stt = local_stt
+        self.bluetooth = bluetooth  # bluetooth.BluetoothSpeakers or None
         self.speaker = speaker  # tts.Speaker or None
         self.ai_state = ai_state
         self.mcp = mcp  # McpServer or None
@@ -96,6 +100,20 @@ class _Handler(BaseHTTPRequestHandler):
         elif path == "/tts":
             speaker = self.server.speaker
             self._send(200, "application/json", json.dumps(speaker.snapshot() if speaker else {"enabled": False, "voice": ""}).encode())
+        elif path == "/bluetooth":
+            speakers = self.server.bluetooth
+            self._send(200, "application/json", json.dumps(speakers.status() if speakers else {"available": False}).encode())
+        elif path == "/memory":
+            memory = self.server.memory
+            body = {"available": memory is not None, "notes": list(memory.browse()) if memory else []}
+            self._send(200, "application/json", json.dumps(body).encode())
+        elif path == "/memory/note":
+            name = parse_qs(urlsplit(self.path).query).get("path", [""])[0]
+            text = self.server.memory.note(name) if self.server.memory else None
+            if text is None:
+                self._send(404, "text/plain; charset=utf-8", b"not found")
+            else:
+                self._send(200, "text/plain; charset=utf-8", text.encode())
         elif path == "/devices":
             self._devices()
         elif path == "/static/hls.min.js":
@@ -234,6 +252,9 @@ class _Handler(BaseHTTPRequestHandler):
             seconds = float(parse_qs(parts.query).get("seconds", ["6"])[0] or 6)
             started = self.server.on_record is not None and self.server.on_record(seconds)
             self._send(202 if started else 409, "text/plain; charset=utf-8", b"recording" if started else b"recordings are off")
+        elif parts.path == "/bluetooth/connect" and self.server.bluetooth is not None:
+            self.server.bluetooth.request("connect")
+            self._send(202, "text/plain; charset=utf-8", b"ok")
         elif parts.path.startswith("/tts/"):
             self._tts_post(parts.path[len("/tts/"):], parse_qs(parts.query))
         elif parts.path.startswith("/settings/"):
@@ -363,9 +384,11 @@ def start_ui(
     recordings=None,
     on_record: Callable[[float], bool] | None = None,
     local_stt=None,
+    bluetooth=None,
+    memory=None,
 ) -> UiServer:
     """Serve the UI on a background thread. Bound to all interfaces so other devices on the LAN can open it."""
-    server = UiServer((host, port), bus, on_listen, actions, debug_info, wake_phrase, ha, cameras, ai_state, mcp, speaker, recordings, on_record, local_stt)
+    server = UiServer((host, port), bus, on_listen, actions, debug_info, wake_phrase, ha, cameras, ai_state, mcp, speaker, recordings, on_record, local_stt, bluetooth, memory)
     threading.Thread(target=server.serve_forever, name="ui", daemon=True).start()
     logger.info("UI on http://localhost:%d", server.server_address[1])
     return server

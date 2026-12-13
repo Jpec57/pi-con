@@ -36,11 +36,13 @@
   header { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex: none; }
   h1 { margin: 0; font-size: 1.05rem; font-weight: 650; letter-spacing: .14em; text-transform: uppercase;
        background: linear-gradient(90deg, var(--accent), var(--accent2)); -webkit-background-clip: text; background-clip: text; color: transparent; }
-  .head-right { display: flex; align-items: center; gap: 10px; }
+  .head-right { display: flex; flex-wrap: wrap; justify-content: flex-end; align-items: center; gap: 8px; min-width: 0; }
+  h1, .pill, .ai-toggle { white-space: nowrap; }
   .pill {
     display: inline-flex; align-items: center; gap: 8px; padding: 5px 12px; border-radius: 999px; font-size: .8rem;
     color: var(--muted); background: var(--glass); border: 1px solid var(--glass-line); backdrop-filter: blur(14px);
   }
+  .pill[hidden] { display: none; }
   .pill::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: currentColor; }
   .pill.ok { color: var(--wake); } .pill.ok::before { box-shadow: 0 0 8px currentColor; }
   .pill.bad { color: var(--error); }
@@ -54,6 +56,7 @@
   /* ---- AI mode ---- */
   .ai-toggle { font: inherit; font-size: .8rem; font-weight: 650; letter-spacing: .06em; padding: 5px 12px; border-radius: 999px; cursor: pointer; color: var(--muted); background: var(--glass); border: 1px solid var(--glass-line); backdrop-filter: blur(14px); }
   .ai-toggle[aria-pressed="true"] { color: #fff; background: var(--bubble); border-color: transparent; box-shadow: 0 0 18px -4px var(--glow); }
+  .ai-toggle[hidden] { display: none; }
   .ai-toggle:disabled { opacity: .45; cursor: not-allowed; }
   .ai-provider { font: inherit; font-size: .8rem; padding: 5px 8px; border-radius: 999px; color: var(--text); background: var(--glass); border: 1px solid var(--glass-line); }
   .ai-provider[hidden] { display: none; }
@@ -178,6 +181,7 @@
   .hero-say:empty { display: none; }
   .hero-pill { display: inline-flex; align-items: center; gap: 8px; padding: 6px 14px; border-radius: 999px; font-size: .8rem; background: rgba(0,0,0,.55); border: 1px solid rgba(255,255,255,.2); text-shadow: none; }
   .hero-pill[hidden] { display: none; }
+  button.hero-pill { font: inherit; font-size: .8rem; color: inherit; cursor: pointer; pointer-events: auto; }
   .hero-pill .rec { width: 9px; height: 9px; border-radius: 50%; background: #ff5b5b; animation: think 1.3s ease-in-out infinite; }
   .hero-hint { font-size: .72rem; opacity: .7; }
   @keyframes hero-fade { from { opacity: 0; } }
@@ -197,6 +201,27 @@
     overflow-y: auto; width: min(640px, calc(100vw - 24px)); max-height: 88dvh; padding: 0; border: 1px solid var(--glass-line); border-radius: 22px; color: var(--text);
     background: color-mix(in srgb, var(--bg) 82%, transparent); backdrop-filter: blur(24px); box-shadow: 0 30px 80px rgba(0,0,0,.5);
   }
+  #memory { width: min(960px, 96vw); max-width: 96vw; }
+  .mem { display: grid; grid-template-columns: minmax(150px, 240px) minmax(0, 1fr); gap: 14px; height: 68dvh; }
+  .mem nav, .mem article { overflow: auto; overflow-wrap: anywhere; }
+  .mem summary { cursor: pointer; font-weight: 650; padding: 6px 0; }
+  .mem details details { margin-left: 12px; }
+  .mem button, .mem a { font: inherit; color: var(--text); cursor: pointer; }
+  .mem nav button { display: block; width: 100%; text-align: left; background: none; border: 0; border-radius: 8px; padding: 6px 10px; }
+  .mem nav button[aria-current="page"] { background: var(--bubble); }
+  .mem a { color: var(--accent2); text-decoration: underline; background: none; border: 0; padding: 0; }
+  .mem h3, .mem h4 { margin: .9em 0 .3em; } .mem p { margin: .25em 0; }
+  .mem .meta { display: flex; flex-wrap: wrap; gap: 6px; font-size: .75rem; color: var(--muted); }
+  .mem .meta span { border: 1px solid var(--glass-line); border-radius: 999px; padding: 2px 10px; }
+  @media (max-width: 560px) { .mem { grid-template-columns: 1fr; grid-template-rows: minmax(0, 2fr) minmax(0, 3fr); } }
+  /* not modal: the listening button under the card stays visible and usable */
+  #card { position: fixed; z-index: 900; top: 58px; bottom: auto; width: min(760px, 96vw); max-width: 96vw; margin: 0 auto; overflow: auto;
+          max-height: calc(100dvh - 58px - var(--dock, 160px)); background: var(--bg); }
+  #card-text { overflow-wrap: anywhere; } #card-text p { margin: .3em 0; }
+  #card-frame { width: 100%; height: 36dvh; border: 0; border-radius: 16px; background: #111; }
+  #card-frame[hidden] { display: none; }
+  .sources { display: flex; flex-wrap: wrap; gap: 6px; font-size: .75rem; }
+  .sources a { color: var(--accent2); border: 1px solid var(--glass-line); border-radius: 999px; padding: 2px 10px; text-decoration: none; }
   dialog::backdrop { background: rgba(0,0,0,.45); backdrop-filter: blur(3px); }
   .sheet { padding: 18px; display: grid; gap: 16px; }
   .sheet-head { display: flex; justify-content: space-between; align-items: center; }
@@ -245,7 +270,9 @@
   <header>
     <h1>Pi-Con</h1>
     <div class="head-right">
+      <span id="plan" class="pill ok" hidden>Forfait</span>
       <select id="ai-provider" class="ai-provider" aria-label="AI provider" hidden></select>
+      <button id="bt-speaker" class="ai-toggle" type="button" aria-pressed="false" hidden></button>
       <button id="tts-toggle" class="ai-toggle" type="button" aria-pressed="false" title="Spoken replies">Voix</button>
       <div id="ai-mode" class="ai-seg" role="group" aria-label="AI mode">
         <span class="tag">AI</span>
@@ -254,6 +281,9 @@
         <button type="button" data-ai="vocal" aria-pressed="false" title="AI vocal: the audio of each sentence is uploaded to OpenAI for a better transcription (needs an OpenAI key), then the text goes to the model.">Vocal</button>
       </div>
       <span id="pill" class="pill">connecting…</span>
+      <button id="open-memory" class="icon-btn" type="button" aria-label="Memory" title="Memory">
+        <svg viewBox="0 0 24 24"><path d="M4 5a2 2 0 0 1 2-2h13v16H6a2 2 0 0 0-2 2z"/><path d="M4 21V5M9 8h6M9 12h6"/></svg>
+      </button>
       <button id="open-devices" class="icon-btn" type="button" aria-label="Devices" title="Devices">
         <svg viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg>
       </button>
@@ -281,7 +311,7 @@
     <button id="hero-close" class="icon-btn hero-close" type="button" aria-label="Close the picture" title="Close (Esc)"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
     <div class="hero-foot">
       <div id="hero-say" class="hero-say"></div>
-      <span id="hero-listening" class="hero-pill" hidden><i class="rec"></i>Listening…</span>
+      <button id="hero-listening" class="hero-pill" type="button" hidden><i class="rec"></i>Listening… tap to stop</button>
       <span id="hero-thinking" class="hero-pill" hidden><span class="dots"><i></i><i></i><i></i></span>Thinking…</span>
       <div class="hero-hint">Say “enlève l'image”, press Esc, or tap the picture or the X</div>
     </div>
@@ -314,6 +344,31 @@
     </div>
     <div id="devices-note" class="label"></div>
     <div id="devices-grid" class="tiles"></div>
+  </div>
+</dialog>
+
+<dialog id="memory">
+  <div class="sheet">
+    <div class="sheet-head">
+      <h2>Mémoire</h2>
+      <button id="close-memory" class="icon-btn" type="button" aria-label="Close the memory"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
+    </div>
+    <div class="mem">
+      <nav id="mem-tree" aria-label="Notes"></nav>
+      <article id="mem-note" aria-live="polite"></article>
+    </div>
+  </div>
+</dialog>
+
+<dialog id="card">
+  <div class="sheet">
+    <div class="sheet-head">
+      <h2 id="card-title"></h2>
+      <button id="close-card" class="icon-btn" type="button" aria-label="Close the card"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
+    </div>
+    <div id="card-text"></div>
+    <iframe id="card-frame" title="Map" sandbox="allow-scripts allow-same-origin" referrerpolicy="strict-origin-when-cross-origin" hidden></iframe>
+    <div id="card-sources" class="sources"></div>
   </div>
 </dialog>
 
@@ -376,10 +431,11 @@
     else { text = "ready"; cls += " ok"; }
     $("pill").textContent = text; $("pill").className = cls;
     $("orb").classList.toggle("capturing", capturing);
+    $("orb").setAttribute("aria-label", capturing ? "Stop listening" : "Speak");
     $("orb").classList.toggle("bad", cls.includes("bad"));
     const caption = $("caption");
     caption.replaceChildren();
-    if (capturing) caption.textContent = "Listening…";
+    if (capturing) caption.textContent = "Listening… tap to stop";
     else if (cls.includes("bad")) caption.textContent = "Not listening — open details to restart";
     else {
       const phrase = document.createElement("b"); phrase.textContent = "“" + WAKE_PHRASE + "”";
@@ -483,6 +539,9 @@
     select.hidden = usable.length < 2;
     select.replaceChildren(...usable.map((p) => new Option(AI_NAMES[p.name], p.name)));
     select.value = ai.provider;
+    const onPlan = ai.mode && ai.provider === "openai" && !!ai.plan;
+    $("plan").hidden = !onPlan;
+    $("plan").title = ai.input === "vocal" ? "Answers use your ChatGPT plan; audio transcription is still billed to the API key" : "Answers use your ChatGPT plan, not an API key";
     setPill();
   }
   function aiIcon(provider) { return el("div", { className: "ai-icon", textContent: "AI", title: AI_NAMES[provider] || "Jarvis" }); }
@@ -498,7 +557,7 @@
   }
   function usageText(u) {  // tokens in / out of the question that produced this answer, and its estimated price in euros when settings.json has the rates
     if (!u) return "";
-    return " · " + u.input + " in / " + u.output + " out" + (u.cost_eur != null ? " · ≈ " + u.cost_eur.toFixed(u.cost_eur < 0.001 ? 5 : 4) + " €" : "");
+    return " · " + u.input + " in / " + u.output + " out" + (u.plan ? " · forfait ChatGPT" : "") + (u.cost_eur != null ? " · ≈ " + u.cost_eur.toFixed(u.cost_eur < 0.001 ? 5 : 4) + " €" : "");
   }
   function aiText(event, final) {
     const bubble = aiBubble();
@@ -526,7 +585,9 @@
     button.onclick = () => aiPost(button.dataset.ai === "off" ? "/ai/mode?on=0" : "/ai/mode?on=1&input=" + button.dataset.ai);
   }
   $("ai-provider").onchange = (e) => aiPost("/ai/provider?name=" + encodeURIComponent(e.target.value));
-  fetch("/ai").then((r) => r.json()).then((info) => { ai = { ...ai, ...info }; renderAi(); }).catch(() => {});
+  const refreshAi = () => fetch("/ai").then((r) => r.json()).then((info) => { ai = { ...ai, ...info }; renderAi(); }).catch(() => {});
+  refreshAi();
+  setInterval(refreshAi, 10000);  // signing in with ChatGPT happens outside the page
 
   // ---------- settings: API keys, models, MCP (saved on the Pi; .env values are the defaults) ----------
   function el(tag, props = {}, ...kids) {
@@ -777,16 +838,130 @@
   $("close-devices").onclick = () => devicesDialog.close();
   devicesDialog.addEventListener("click", (e) => { if (e.target === devicesDialog) devicesDialog.close(); });
 
+  // ---------- memory: browse the vault (read only). Note text is never used as HTML ----------
+  const memoryDialog = $("memory");
+  let memoryNotes = [];
+  function findNote(target) {
+    const wanted = target.split("#")[0].split("|")[0];
+    return memoryNotes.find((n) => n === wanted) || memoryNotes.find((n) => n.split("/").pop() === wanted);
+  }
+  function inline(text) {  // **bold** and [[wikilinks]]
+    return text.split(/(\[\[[^\]]+\]\]|\*\*[^*]+\*\*)/).filter(Boolean).map((part) => {
+      if (part.startsWith("**")) return el("b", { textContent: part.slice(2, -2) });
+      if (!part.startsWith("[[")) return part;
+      const [target, label] = part.slice(2, -2).split("|"), note = findNote(target);
+      return note ? el("a", { textContent: label || target, href: "#", onclick: (e) => { e.preventDefault(); openNote(note); } }) : (label || target);
+    });
+  }
+  function renderNote(text) {
+    const front = /^---\n([\s\S]*?)\n---\n/.exec(text), nodes = [];
+    if (front) {
+      const meta = el("div", { className: "meta" });
+      for (const line of front[1].split("\n")) if (line.trim()) meta.append(el("span", {}, ...inline(line.replace(/"/g, ""))));
+      nodes.push(meta);
+    }
+    let list = null;
+    for (const line of text.slice(front ? front[0].length : 0).split("\n")) {
+      const heading = /^(#{1,3}) (.*)/.exec(line);
+      if (line.startsWith("- ")) {
+        if (!list) nodes.push(list = el("ul"));
+        list.append(el("li", {}, ...inline(line.slice(2))));
+        continue;
+      }
+      list = null;
+      if (heading) nodes.push(el(heading[1].length === 1 ? "h3" : "h4", {}, ...inline(heading[2])));
+      else if (/^_.*_$/.test(line)) nodes.push(el("p", {}, el("i", {}, ...inline(line.slice(1, -1)))));
+      else if (line.trim()) nodes.push(el("p", {}, ...inline(line)));
+    }
+    return nodes;
+  }
+  async function openNote(name) {
+    const reply = await fetch("/memory/note?path=" + encodeURIComponent(name)).catch(() => null);
+    $("mem-note").replaceChildren(...(reply && reply.ok ? renderNote(await reply.text()) : [el("p", { textContent: "Note introuvable." })]));
+    $("mem-note").scrollTop = 0;
+    for (const button of $("mem-tree").querySelectorAll("button")) {
+      const current = button.dataset.path === name;
+      button.toggleAttribute("aria-current", current);
+      if (current) { button.setAttribute("aria-current", "page"); for (let d = button.closest("details"); d; d = d.parentElement.closest("details")) d.open = true; }
+    }
+  }
+  function buildTree(notes) {
+    const tree = $("mem-tree"), folders = new Map([["", tree]]);
+    const folder = (path) => {
+      if (!folders.has(path)) {
+        const cut = path.lastIndexOf("/"), box = el("details", {}, el("summary", { textContent: path.slice(cut + 1) }));
+        box.dataset.folder = path;
+        folder(cut < 0 ? "" : path.slice(0, cut)).append(box);
+        folders.set(path, box);
+      }
+      return folders.get(path);
+    };
+    tree.replaceChildren();
+    for (const name of notes) {
+      const cut = name.lastIndexOf("/"), button = el("button", { type: "button", textContent: name.slice(cut + 1), onclick: () => openNote(name) });
+      button.dataset.path = name;
+      folder(cut < 0 ? "" : name.slice(0, cut)).append(button);
+    }
+  }
+  async function showMemory(path) {  // path: a note, a folder, or empty for the home page
+    hideHero();
+    if (!memoryDialog.open) memoryDialog.showModal();
+    const reply = await fetch("/memory").catch(() => null);
+    const info = reply && reply.ok ? await reply.json() : { available: false, notes: [] };
+    memoryNotes = info.notes;
+    buildTree(memoryNotes);
+    if (!info.available) { $("mem-note").replaceChildren(el("p", { textContent: "La mémoire est désactivée." })); return; }
+    const box = [...$("mem-tree").querySelectorAll("details")].find((d) => d.dataset.folder === path);
+    if (box) {
+      box.open = true;
+      const first = memoryNotes.filter((n) => n.startsWith(path + "/")).pop();
+      if (first) openNote(first); else $("mem-note").replaceChildren(el("p", { textContent: "Rien pour l'instant." }));
+    } else openNote(findNote(path) || "Accueil");
+  }
+  $("open-memory").onclick = () => showMemory("");
+  $("close-memory").onclick = () => memoryDialog.close();
+  memoryDialog.addEventListener("click", (e) => { if (e.target === memoryDialog) memoryDialog.close(); });
+
+  // ---------- card: information the assistant puts on screen, with its web sources ----------
+  const card = $("card");
+  function sourceLinks(sources) {
+    return sources.filter((s) => s.url.startsWith("https://")).map((s) =>
+      el("a", { textContent: new URL(s.url).hostname.replace(/^www\./, ""), title: s.title || s.url, href: s.url, target: "_blank", rel: "noopener noreferrer" }));
+  }
+  function closeCard() { card.close(); $("card-frame").removeAttribute("src"); }
+  function showCard(event) {
+    hideHero(); memoryDialog.close();
+    $("card-title").textContent = event.title;
+    $("card-text").replaceChildren(...renderNote(event.text || ""));
+    $("card-sources").replaceChildren();
+    const frame = $("card-frame");
+    frame.hidden = !event.embed;
+    if (event.embed) frame.src = event.embed; else frame.removeAttribute("src");
+    card.style.setProperty("--dock", innerHeight - document.querySelector(".dock").getBoundingClientRect().top + 8 + "px");
+    if (!card.open) card.show();
+  }
+  function addSources(sources) {  // under the answer, and in the card it belongs to
+    if (card.open) $("card-sources").replaceChildren(...sourceLinks(sources));
+    push(el("div", { className: "sources" }, ...sourceLinks(sources)));
+  }
+  $("close-card").onclick = closeCard;
+  document.addEventListener("keydown", (e) => { if (e.key === "Escape" && card.open) closeCard(); });
+  card.addEventListener("close", () => $("card-frame").removeAttribute("src"));
+
   function handle(event) {
+    if (["transcript", "image", "memory"].includes(event.type) || (event.type === "camera" && event.action === "show")) closeCard();  // it belonged to the previous request
+    if (event.type === "image" || (event.type === "camera" && event.action === "show")) memoryDialog.close();  // let it be seen
     switch (event.type) {
       case "ai": ai = event; renderAi(); break;
       case "tts": tts = event; renderTts(); break;
       case "recording": addRecording(event); break;
       case "local_stt": loadSettings(); break;
       case "ai_delta": aiText(event, false); break;
-      case "ai_reply": aiText(event, true); if (!hero.hidden) $("hero-say").textContent = event.text; break;
+      case "ai_reply": aiText(event, true); if (!hero.hidden) $("hero-say").textContent = event.text; if (event.sources) addSources(event.sources); break;
       case "image": showPicture(event); break;
-      case "image_hide": hideHero(); break;
+      case "image_hide": hideHero(); closeCard(); break;
+      case "card": showCard(event); break;
+      case "memory": if (event.action === "show") showMemory(event.path || ""); else memoryDialog.close(); break;
       case "thinking": setThinking(!!event.active); break;
       case "camera":
         if (event.action === "show") showCamera(event.name); else hideCamera();
@@ -811,7 +986,7 @@
         capturing = event.active;
         if (capturing) ensureLive();
         else if (live) {  // the session ended without any words
-          live.row.remove(); live = null; systemLine(event, "Nothing heard");
+          live.row.remove(); live = null; systemLine(event, event.cancelled ? "Stopped" : "Nothing heard");
         }
         break;
       case "partial":
@@ -835,8 +1010,27 @@
     return !!reply && reply.ok;
   }
   $("orb").onclick = async () => {
-    if (!await post("/listen")) $("caption").textContent = "Speech-to-text is not available";
+    if (capturing) post("/listen/stop");
+    else if (!await post("/listen")) $("caption").textContent = "Speech-to-text is not available";
   };
+  $("hero-listening").onclick = (e) => { e.stopPropagation(); post("/listen/stop"); };  // not a tap on the picture
+
+  // ---------- Bluetooth speaker ----------
+  async function refreshSpeaker() {
+    const info = await fetch("/bluetooth", { cache: "no-store" }).then((r) => r.json()).catch(() => null);
+    if (!info) return;
+    const button = $("bt-speaker");
+    button.hidden = !info.available;
+    button.textContent = info.busy ? "Speaker…" : info.connected ? "🔊 " + info.connected : "🔇 " + (info.paired ? info.paired + " off" : "No speaker");
+    button.setAttribute("aria-pressed", String(!!info.connected));
+    button.title = info.connected ? "Bluetooth speaker connected" : info.paired ? "Not connected: tap to connect" : "Say “appaire une enceinte”";
+    button.disabled = !!info.busy;
+  }
+  $("bt-speaker").onclick = async () => {
+    if ($("bt-speaker").getAttribute("aria-pressed") === "false") { await post("/bluetooth/connect"); refreshSpeaker(); }
+  };
+  setInterval(refreshSpeaker, 5000);
+  refreshSpeaker();
 
   // ---------- recordings: hear back what the speech-to-text received ----------
   function recItem(r) {

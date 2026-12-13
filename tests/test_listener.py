@@ -232,3 +232,37 @@ def test_process_restarts_itself_when_audio_never_comes_back(monkeypatch):
         wl.debug.last_frame -= listener.STALL_SECONDS + 1
         wl._check_audio(0)
     assert exits == [3]
+
+
+def test_stop_throws_the_utterance_away(monkeypatch):
+    class Utterance:
+        cancelled = False
+
+        def accept(self, _frame):
+            wl.request_stop()  # pressed while the owner is speaking
+            return "allume", False
+
+        def cancel(self):
+            Utterance.cancelled = True
+
+    class Transcriber:
+        def start(self):
+            return Utterance()
+
+    model = FakeModel([])
+    monkeypatch.setattr(listener, "load_model", lambda name: model)
+    monkeypatch.setattr(listener.sd, "InputStream", fake_stream)
+    bus = EventBus()
+    live, _ = bus.subscribe()
+    wl = listener.WakeWordListener(Settings("hey_jarvis", 0.5, None, ("true",)), lambda: None, bus=bus, transcriber=Transcriber())
+    wl.request_listen()
+    for _ in range(3):  # the third frame reaches the wake word model again, which ends the loop
+        wl.frames.put(np.zeros(1280, dtype=np.int16))
+    with pytest.raises(KeyboardInterrupt):
+        wl.run_forever()
+    events = []
+    while not live.empty():
+        events.append(live.get_nowait())
+    assert Utterance.cancelled
+    assert not [e for e in events if e["type"] == "transcript"]
+    assert events[-1]["type"] == "capture" and events[-1]["cancelled"]

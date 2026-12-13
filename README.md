@@ -137,6 +137,26 @@ The assistant can answer aloud, in French, with [Piper](https://github.com/OHF-V
 - **Tokens per message:** each AI answer in the chat shows the tokens it used, e.g. `ChatGPT · 16:50 · 412 in / 38 out`. The line ends with an **estimated price in euros** (`≈ 0.00013 €`): `price_per_mtok` (USD per million tokens) per provider and `usd_to_eur` (an approximate exchange rate) are in the `ai` block of `config/settings.json`. The shipped values are estimates to check against your provider's pricing page: Claude Sonnet 5.5 $2 / $10; `gpt-6-luna` $0.10 / $0.50 (from third-party price lists, not confirmed on OpenAI's page); 0.87 €/$ (about mid-2026). Remove `price_per_mtok` to show tokens only. Tokens include every tool round trip of the sentence. Voice transcription (OpenAI cloud STT) is billed separately and not counted here.
 - macOS with python.org Python: if the voice download fails with `CERTIFICATE_VERIFY_FAILED`, run "Install Certificates.command" once, or `SSL_CERT_FILE=$(python -c "import certifi;print(certifi.where())")`.
 
+## Bluetooth speaker
+
+The header of the web UI shows the speaker: `🔊 name` when the Pi can play on it, `🔇 name off` when it is paired but not usable (tap to connect). By voice:
+
+| Say | What happens |
+|---|---|
+| « est-ce que l'enceinte est connectée » | says the state |
+| « connecte l'enceinte » / « déconnecte l'enceinte » | connects (and makes it the default output) / disconnects |
+| « appaire une enceinte » (or « appaire avec <name> ») | scans 15 s, pairs, trusts and connects; put the speaker in pairing mode first. With several new speakers it names them and waits for you to choose |
+
+While the Pi is listening, click the round button (or "Listening… tap to stop" over a picture) to stop; what was being said is thrown away.
+
+## Memory (Obsidian vault)
+
+Pi-Con writes what is said, and what it learns in AI mode, as Markdown notes in `memory/` (on the Pi: `~/pi-con/memory`). Open that folder as a vault in Obsidian ("Open folder as vault") and start at `Accueil.md`. The web UI also browses it (book button, or say "montre la mémoire"). Layout, what gets recalled and privacy: [`documentation/11-memory.md`](documentation/11-memory.md).
+
+## Use your ChatGPT plan in AI mode
+
+After deploying, run `./scripts/chatgpt-login.sh`, open the printed address and sign in. Details and limits: [`documentation/04-ai-mode.md`](documentation/04-ai-mode.md).
+
 ## Deploy to the Pi (Pi 4 or Pi 5, 64-bit OS)
 
 One-time setup on the Pi: SSH enabled, your key authorised (`ssh-copy-id pi@raspberrypi.local`), a USB microphone plugged in (`arecord -l` lists it). Your user needs `sudo` (the default Pi user has it).

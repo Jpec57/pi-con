@@ -216,8 +216,7 @@
       "phrases": [
         "quelle heure est-il",
         "il est quelle heure",
-        "donne-moi l'heure",
-        "l'heure"
+        "donne-moi l'heure"
       ],
       "action": {
         "type": "reply",
@@ -270,7 +269,9 @@
         "cache l'image",
         "enlève la photo",
         "retire la photo",
-        "ferme la photo"
+        "ferme la photo",
+        "ferme la fiche",
+        "enlève la fiche"
       ],
       "action": {
         "type": "hide_picture"
@@ -278,6 +279,116 @@
       "fallback": true,
       "description": "Remove the picture that is shown on the screen.",
       "fallback_words": "image photo enleve retire supprime"
+    },
+    {
+      "name": "État de l'enceinte",
+      "phrases": [
+        "est-ce que l'enceinte est connectée",
+        "état de l'enceinte",
+        "tu as une enceinte"
+      ],
+      "action": {
+        "type": "bluetooth",
+        "mode": "status"
+      }
+    },
+    {
+      "name": "Connecter l'enceinte",
+      "phrases": [
+        "connecte l'enceinte",
+        "connecte-toi à l'enceinte",
+        "connecte toi à",
+        "connecte le haut-parleur"
+      ],
+      "action": {
+        "type": "bluetooth",
+        "mode": "connect"
+      }
+    },
+    {
+      "name": "Déconnecter l'enceinte",
+      "phrases": [
+        "déconnecte l'enceinte",
+        "déconnecte le haut-parleur"
+      ],
+      "action": {
+        "type": "bluetooth",
+        "mode": "disconnect"
+      }
+    },
+    {
+      "name": "Appairer une enceinte",
+      "phrases": [
+        "appaire une enceinte",
+        "appaire avec",
+        "associe une enceinte",
+        "jumelle une enceinte",
+        "cherche une enceinte",
+        "appairage bluetooth"
+      ],
+      "action": {
+        "type": "bluetooth",
+        "mode": "pair"
+      }
+    },
+    {
+      "name": "Montrer la mémoire",
+      "phrases": [
+        "montre la mémoire",
+        "montre ta mémoire",
+        "ouvre la mémoire",
+        "montre tes notes",
+        "montre les notes",
+        "affiche la mémoire"
+      ],
+      "action": {
+        "type": "memory_show"
+      }
+    },
+    {
+      "name": "Montrer les tâches",
+      "phrases": [
+        "montre les tâches",
+        "montre mes tâches"
+      ],
+      "action": {
+        "type": "memory_show",
+        "folder": "Tâches"
+      }
+    },
+    {
+      "name": "Montrer les projets",
+      "phrases": [
+        "montre les projets",
+        "montre mes projets"
+      ],
+      "action": {
+        "type": "memory_show",
+        "folder": "Projets"
+      }
+    },
+    {
+      "name": "Montrer les souvenirs",
+      "phrases": [
+        "montre les souvenirs",
+        "montre tes souvenirs",
+        "montre mes souvenirs"
+      ],
+      "action": {
+        "type": "memory_show",
+        "folder": "Souvenirs"
+      }
+    },
+    {
+      "name": "Fermer la mémoire",
+      "phrases": [
+        "ferme la mémoire",
+        "ferme les notes",
+        "cache la mémoire"
+      ],
+      "action": {
+        "type": "memory_hide"
+      }
     }
   ]
 }

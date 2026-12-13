@@ -99,6 +99,11 @@ class CloudUtterance:
         finally:
             self._done.set()
 
+    def cancel(self) -> None:
+        cancel = getattr(self._local, "cancel", None)
+        if cancel is not None:
+            cancel()
+
     def accept(self, frame: np.ndarray) -> tuple[str, bool]:
         if self._started is None:
             self._local_text, finished = self._local.accept(frame)

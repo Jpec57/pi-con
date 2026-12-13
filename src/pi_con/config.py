@@ -35,6 +35,7 @@ class Settings:
     mcp_token: str = ""
     tts: dict | None = None  # the "tts" block of settings.json: spoken replies (Piper)
     ai: dict | None = None  # the "ai" block of settings.json; keys come from the environment
+    memory: dict | None = None  # the "memory" block of settings.json: the Obsidian vault
     needle_enabled: bool = True  # fallback for sentences no skill matched (needs cactus-needle)
     skill_threshold: float = 0.8  # 0..1 similarity needed between what was heard and a skill phrase
     sample_rate: int = 16_000
@@ -86,6 +87,7 @@ def load_settings(path: str | Path | None = None) -> Settings:
         needle_enabled=bool(data.get("needle_enabled", True)),
         ai=dict(data.get("ai") or {}),
         tts=dict(data.get("tts") or {}),
+        memory=dict(data.get("memory") or {}),
         mcp_port=None if data.get("mcp_port") is None else int(data["mcp_port"]),
         mcp_token=os.getenv("MCP_TOKEN", ""),
         cameras=tuple(
