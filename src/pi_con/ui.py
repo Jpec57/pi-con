@@ -1,10 +1,12 @@
 from __future__ import annotations
 
 import json
+import os
 import logging
 import queue
 import re
 import secrets
+import stat
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -21,6 +23,72 @@ logger = logging.getLogger(__name__)
 KEEPALIVE_SECONDS = 15
 KEY_PATTERN = re.compile(r"[A-Za-z0-9_\-.]{20,400}")  # what API keys look like; also rejects pasted whitespace or newlines
 MODEL_PATTERN = re.compile(r"[A-Za-z0-9_\-.:/]{0,80}")
+LOCAL_UI_CSS_PATH = "/etc/pi-con/ui-overrides.css"
+LOCAL_UI_CSS_URL = "/static/local-overrides.css"
+LOCAL_UI_CSS_MAX_BYTES = 64 * 1024
+LOCAL_UI_CSS_OWNER_UID = 0
+
+
+def _read_local_ui_css() -> bytes | None:
+    """Read an optional administrator-managed stylesheet outside the package.
+
+    The fixed /etc path keeps personal presentation settings out of the Python
+    package and survives package upgrades. Missing or unsafe files leave the
+    stock page unchanged.
+    """
+    if not hasattr(os, "O_NOFOLLOW"):
+        logger.error("Ignoring local UI stylesheet: O_NOFOLLOW is unavailable")
+        return None
+    fd = None
+    try:
+        parent_info = os.lstat(os.path.dirname(LOCAL_UI_CSS_PATH))
+        if not stat.S_ISDIR(parent_info.st_mode) or parent_info.st_uid != LOCAL_UI_CSS_OWNER_UID or parent_info.st_mode & 0o022:
+            logger.error("Ignoring local UI stylesheet: unsafe parent directory metadata")
+            return None
+        fd = os.open(LOCAL_UI_CSS_PATH, os.O_RDONLY | os.O_NOFOLLOW | getattr(os, "O_CLOEXEC", 0))
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode):
+            logger.error("Ignoring local UI stylesheet: not a regular file")
+            return None
+        if info.st_uid != LOCAL_UI_CSS_OWNER_UID or info.st_mode & 0o022:
+            logger.error("Ignoring local UI stylesheet: expected root ownership and no group/other write access")
+            return None
+        if info.st_size <= 0 or info.st_size > LOCAL_UI_CSS_MAX_BYTES:
+            logger.error("Ignoring local UI stylesheet: invalid size")
+            return None
+        with os.fdopen(fd, "rb", closefd=True) as stream:
+            fd = None
+            data = stream.read(LOCAL_UI_CSS_MAX_BYTES + 1)
+        if len(data) != info.st_size or len(data) > LOCAL_UI_CSS_MAX_BYTES:
+            logger.error("Ignoring local UI stylesheet: size changed while reading")
+            return None
+        return data
+    except FileNotFoundError:
+        return None
+    except OSError as exc:
+        logger.error("Ignoring local UI stylesheet: %s", exc.__class__.__name__)
+        return None
+    finally:
+        if fd is not None:
+            os.close(fd)
+
+
+def _load_page_and_local_css(wake_phrase: str, boot_id: str) -> tuple[bytes, bytes | None]:
+    page = files("pi_con").joinpath("static/index.html").read_text(encoding="utf-8")
+    local_css = _read_local_ui_css()
+    if local_css is not None:
+        if page.count("</head>") != 1 or LOCAL_UI_CSS_URL in page:
+            logger.error("Ignoring local UI stylesheet: HTML insertion point is ambiguous")
+            local_css = None
+        else:
+            page = page.replace(
+                "</head>",
+                f'<link rel="stylesheet" href="{LOCAL_UI_CSS_URL}"></head>',
+                1,
+            )
+    literal = json.dumps(wake_phrase).replace("<", "\\u003c")
+    page = page.replace('"{{WAKE_PHRASE}}"', literal).replace('"{{BOOT_ID}}"', json.dumps(boot_id))
+    return page.encode(), local_css
 
 
 class UiServer(ThreadingHTTPServer):
@@ -56,10 +124,8 @@ class UiServer(ThreadingHTTPServer):
         self.on_listen = on_listen
         self.actions = actions or {}
         self.debug_info = debug_info
-        page = files("pi_con").joinpath("static/index.html").read_text(encoding="utf-8")
-        literal = json.dumps(wake_phrase).replace("<", "\\u003c")  # a JS string literal that cannot close the <script>
         self.boot = str(int(time.time() * 1000))  # changes at every start: an open page compares it and reloads itself (a deploy ships new JavaScript)
-        self.page = page.replace('"{{WAKE_PHRASE}}"', literal).replace('"{{BOOT_ID}}"', json.dumps(self.boot)).encode()
+        self.page, self.local_ui_css = _load_page_and_local_css(wake_phrase, self.boot)
 
 
 class _Handler(BaseHTTPRequestHandler):
@@ -73,6 +139,8 @@ class _Handler(BaseHTTPRequestHandler):
             self._send(200, "text/plain; charset=utf-8", self.server.boot.encode())
         elif path == "/healthz":
             self._send(200, "text/plain; charset=utf-8", b"ok")
+        elif path == LOCAL_UI_CSS_URL and self.server.local_ui_css is not None:
+            self._send(200, "text/css; charset=utf-8", self.server.local_ui_css)
         elif path == "/debug":
             body = json.dumps(self.server.debug_info() if self.server.debug_info else {}).encode()
             self._send(200, "application/json", body)
