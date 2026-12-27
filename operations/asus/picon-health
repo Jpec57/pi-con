@@ -1,0 +1,22 @@
+#!/bin/bash -p
+if (( $# != 0 )); then echo 'picon-health accepts no arguments' >&2; exit 2; fi
+if (( EUID != 1000 )); then echo 'Run picon-health as the ASUS user' >&2; exit 1; fi
+exec /usr/bin/env -i HOME=/home/don_julius USER=don_julius LOGNAME=don_julius PATH=/usr/bin:/bin LANG=C.UTF-8 SSH_AUTH_SOCK=/run/user/1000/gcr/ssh \
+  /usr/bin/ssh -F /home/don_julius/.local/share/picon-ssh/config \
+  -T -p 22 -o HostName=192.168.1.51 -o User=pi-con -o HostKeyAlias=192.168.1.51 \
+  -o IdentityAgent=/run/user/1000/gcr/ssh -o ProxyCommand=none \
+  -o BatchMode=yes -o StrictHostKeyChecking=yes -o ConnectTimeout=10 pi-con 'bash -s' <<'REMOTE'
+set -euo pipefail
+systemctl is-active --quiet pi-con.service
+/usr/bin/python3 - <<'PY'
+import json
+from urllib.request import urlopen
+
+with open('/home/pi-con/pi-con/config/settings.json') as settings:
+    port = json.load(settings).get('ui_port', 8080)
+with urlopen(f'http://127.0.0.1:{port}/healthz', timeout=5) as response:
+    if response.status != 200 or response.read().strip() != b'ok':
+        raise SystemExit('Unexpected health response')
+print('HEALTH_OK')
+PY
+REMOTE

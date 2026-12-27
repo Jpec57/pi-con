@@ -159,18 +159,13 @@ After deploying, run `./scripts/chatgpt-login.sh`, open the printed address and 
 
 ## Deploy to the Pi (Pi 4 or Pi 5, 64-bit OS)
 
-One-time setup on the Pi: SSH enabled, your key authorised (`ssh-copy-id pi@raspberrypi.local`), a USB microphone plugged in (`arecord -l` lists it). Your user needs `sudo` (the default Pi user has it).
+One-time setup on the Pi: SSH enabled and your key authorised, with its host key already in `known_hosts`; a USB microphone plugged in (`arecord -l` lists it). A loaded SSH agent avoids repeated passphrase prompts. Deployment uses strict host-key checking and requires existing non-interactive `sudo -n`; it does not change sudoers.
 
-On your Mac:
+On ASUS, review the committed reference checkout and run `/usr/local/bin/picon-deploy` after approval. The launcher prints and deploys that commit. If the launcher source changed, install the reviewed snapshot first using `operations/asus/install.sh`.
 
-```sh
-cp .env.example .env      # fill in PI_HOST (and PI_USER, PI_SSH_KEY_PATH if needed)
-./scripts/deploy.sh
-```
+For direct deployment, `./scripts/deploy.sh --main` fetches and deploys `origin/main`. Without `--main` it uses the current checkout. Add `--backup` for an optional application backup. The service is restarted once; HTTP diagnostics are optional via `/usr/local/bin/picon-health`. Tests remain available independently. Personal settings and data are preserved, and packaged HTML is included.
 
-That is all. The script copies the code over SSH, creates a venv on the Pi, installs the package and models, installs a `pi-con` systemd service (starts at boot, restarts on failure), restarts it, and fails with the logs if it isn't running after 8 s. It prints the UI address. Re-run it after every change. `config/settings.json` is overwritten on each deploy.
-
-Logs: `ssh pi@<host> journalctl -fu pi-con`. If the default audio device isn't the mic, run `ssh pi@<host> /home/pi/pi-con/.venv/bin/pi-con --list-devices` and set `"audio_device"` in `config/settings.json` (an index, or a name substring such as `"XVF3800"`).
+Logs: `ssh pi-con journalctl -fu pi-con`. If the default audio device isn't the mic, run `ssh pi-con /home/pi-con/pi-con/.venv/bin/pi-con --list-devices` and set `"audio_device"` in `config/settings.json` (an index, or a name substring such as `"XVF3800"`).
 
 Testing without a microphone: `./scripts/make-sample.sh` (macOS) then `pi-con --wav samples/hey_jarvis.wav`.
 

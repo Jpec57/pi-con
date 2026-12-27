@@ -1,0 +1,96 @@
+#!/bin/bash -p
+if (( $# != 0 )); then echo 'picon-deploy accepts no arguments' >&2; exit 2; fi
+if (( EUID != 1000 )); then echo 'Run picon-deploy as the ASUS user' >&2; exit 1; fi
+exec /usr/bin/env -i HOME=/home/don_julius USER=don_julius LOGNAME=don_julius PATH=/usr/bin:/bin LANG=C.UTF-8 SSH_AUTH_SOCK=/run/user/1000/gcr/ssh GIT_TERMINAL_PROMPT=0 GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null /bin/bash -p /dev/fd/3 3<<'PICON_DEPLOY_BODY' </dev/null
+set -euo pipefail
+cd /home/don_julius/Development/pi-con-main-review
+REPO_ROOT="$PWD"
+TEMP_SOURCE=""
+cleanup() { [ -z "$TEMP_SOURCE" ] || rm -rf -- "$TEMP_SOURCE"; }
+trap cleanup EXIT
+PI_HOST=pi-con
+PI_TARGET_DIR=/home/pi-con/pi-con
+SERVICE=pi-con
+PI_USER=pi-con
+DEPLOY_COMMIT=$(git -c core.hooksPath=/dev/null -c core.fsmonitor=false rev-parse --verify 'HEAD^{commit}')
+echo "==> Deploying commit $DEPLOY_COMMIT"
+TEMP_SOURCE="$(mktemp -d "${TMPDIR:-/tmp}/picon-commit.XXXXXXXX")"
+git -c core.hooksPath=/dev/null -c core.fsmonitor=false archive --format=tar "$DEPLOY_COMMIT" -- pyproject.toml README.md requirements-pi.txt src config | tar -xf - -C "$TEMP_SOURCE"
+APP_SOURCE="$TEMP_SOURCE"
+SSH_OPTS=(-F /home/don_julius/.local/share/picon-ssh/config -o HostName=192.168.1.51 -o User=pi-con -p 22 -o HostKeyAlias=192.168.1.51 -o IdentityAgent=/run/user/1000/gcr/ssh -o ProxyCommand=none -o BatchMode=yes -o StrictHostKeyChecking=yes -o ConnectTimeout=10)
+pi() { ssh "${SSH_OPTS[@]}" "$PI_HOST" "$@"; }
+
+echo "==> Checking SSH alias, sudo and Raspberry Pi runtime"
+pi "id -un && uname -m && python3 --version && sudo -n true"
+pi "mkdir -p '$PI_TARGET_DIR'"
+
+echo "==> Updating application code (personal config and data are excluded)"
+COPYFILE_DISABLE=1 tar --no-xattrs -czf - -C "$APP_SOURCE" pyproject.toml README.md requirements-pi.txt src \
+  | pi "tar xzf - -C '$PI_TARGET_DIR'"
+
+# Seed defaults only for a new installation. Existing personal settings and skills remain untouched.
+seed_config() {
+  local name="$1" source="$APP_SOURCE/config/$1" destination="$PI_TARGET_DIR/config/$1"
+  [ -f "$source" ] || return 0
+  pi "mkdir -p '$PI_TARGET_DIR/config'; if [ -e '$destination' ] || [ -L '$destination' ]; then cat >/dev/null; else umask 077; tmp='$PI_TARGET_DIR/config/.$name.default.'\$\$; cat > \"\$tmp\"; chmod 0644 \"\$tmp\"; if ln \"\$tmp\" '$destination' 2>/dev/null; then :; elif [ -e '$destination' ] || [ -L '$destination' ]; then :; else rm -f \"\$tmp\"; exit 1; fi; rm -f \"\$tmp\"; fi" < "$source"
+}
+seed_config settings.json
+seed_config skills.json
+
+echo "==> Installing only missing system packages"
+pi "bash -s" <<REMOTE
+set -euo pipefail
+missing=0
+dpkg -s libportaudio2 >/dev/null 2>&1 || missing=1
+if [ ! -x '$PI_TARGET_DIR/.venv/bin/python' ]; then
+  dpkg -s python3-venv >/dev/null 2>&1 || missing=1
+fi
+if [ "\$missing" -eq 1 ]; then
+  sudo -n apt-get update -qq
+  sudo -n apt-get install -y --no-install-recommends libportaudio2 python3-venv
+fi
+if [ ! -x '$PI_TARGET_DIR/.venv/bin/python' ]; then
+  python3 -m venv '$PI_TARGET_DIR/.venv'
+fi
+cd '$PI_TARGET_DIR'
+.venv/bin/python -m pip install --quiet --disable-pip-version-check -r requirements-pi.txt
+.venv/bin/python -m pip install --quiet --disable-pip-version-check --no-deps 'openwakeword>=0.6,<0.7'
+.venv/bin/python -m pip install --quiet --disable-pip-version-check --no-deps --force-reinstall .
+.venv/bin/pi-con --download-models
+
+fragment=\$(systemctl show -p FragmentPath --value '$SERVICE')
+if [ -z "\$fragment" ]; then
+  uid=\$(id -u '$PI_USER')
+  sudo -n tee /etc/systemd/system/$SERVICE.service >/dev/null <<UNIT
+[Unit]
+Description=Pi-Con voice assistant
+After=network-online.target sound.target user@\$uid.service
+Wants=user@\$uid.service
+
+[Service]
+User=$PI_USER
+SupplementaryGroups=audio
+Environment=XDG_RUNTIME_DIR=/run/user/\$uid
+WorkingDirectory=$PI_TARGET_DIR
+ExecStart=$PI_TARGET_DIR/.venv/bin/pi-con
+Restart=always
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target
+UNIT
+  sudo -n systemctl daemon-reload
+  sudo -n systemctl enable $SERVICE
+elif [ "\$fragment" = /dev/null ]; then
+  echo 'pi-con.service is masked; refusing to replace it' >&2
+  exit 1
+else
+  echo "Keeping existing service unit: \$fragment"
+fi
+
+sudo -n systemctl restart $SERVICE
+echo 'DEPLOY=PASS application updated and service restart requested. HTTP diagnostics are optional.'
+
+REMOTE
+
+PICON_DEPLOY_BODY

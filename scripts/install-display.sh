@@ -15,12 +15,13 @@ ACTION=install
 
 usage() {
     cat <<'USAGE'
-Usage: install-display.sh [--dry-run | --verify | --restore | --help]
+Usage: install-display.sh [--dry-run | --verify | --backup | --restore | --help]
 
 Default: install the audited SunFounder MHS35IPS/CN0516 setup.
 --dry-run  Show the intended operations without writing or installing packages.
 --verify   Check the persistent configuration and (when present) live devices.
---restore  Restore the exact files captured before the first install.
+--backup   Create or reuse the pre-install backup (run separately).
+--restore  Restore files captured by an explicit backup.
 USAGE
 }
 
@@ -28,6 +29,7 @@ while (($#)); do
     case "$1" in
         --dry-run) [[ $ACTION == install ]] || { usage >&2; exit 2; }; ACTION=dry-run ;;
         --verify)  [[ $ACTION == install ]] || { usage >&2; exit 2; }; ACTION=verify ;;
+        --backup) [[ $ACTION == install ]] || { usage >&2; exit 2; }; ACTION=backup ;;
         --restore) [[ $ACTION == install ]] || { usage >&2; exit 2; }; ACTION=restore ;;
         --help|-h) usage; exit 0 ;;
         *) echo "Unknown option: $1" >&2; usage >&2; exit 2 ;;
@@ -47,8 +49,12 @@ target() {
     if [[ $TEST_MODE == 1 ]]; then printf '%s%s' "$TEST_ROOT" "$1"; else printf '%s' "$1"; fi
 }
 
-if [[ $TEST_MODE != 1 && $EUID -ne 0 && ( $ACTION == install || $ACTION == restore ) ]]; then
-    exec sudo -- bash "$0" "$ACTION"
+if [[ $TEST_MODE != 1 && $EUID -ne 0 && ( $ACTION == install || $ACTION == restore || $ACTION == backup ) ]]; then
+    case "$ACTION" in
+        install) exec sudo -- bash "$0" ;;
+        backup) exec sudo -- bash "$0" --backup ;;
+        restore) exec sudo -- bash "$0" --restore ;;
+    esac
 fi
 
 if [[ $TEST_MODE == 1 ]]; then
@@ -286,15 +292,9 @@ install_missing_packages() {
     fi
 }
 
-copy_asset_if_absent_or_identical() {
-    local source=$1 destination=$2 expected=$3 current
-    if [[ -e $destination ]]; then
-        [[ ! -L $destination ]] || fail "Refusing to follow symlink: $destination"
-        [[ -f $destination ]] || fail "Expected a regular file: $destination"
-        current=$(sha256sum "$destination" | cut -d' ' -f1)
-        [[ $current == "$expected" ]] || fail "Refusing to replace a different existing file: $destination"
-        return
-    fi
+copy_asset() {
+    local source=$1 destination=$2
+    [[ ! -L $destination ]] || fail "Refusing to follow symlink: $destination"
     install -d -m 0755 "$(dirname -- "$destination")"
     if [[ $TEST_MODE == 1 ]]; then
         install -m 0644 "$source" "$destination"
@@ -366,7 +366,9 @@ def set_panel(text):
     eol = eol_of(text)
     match = re.search(r"(?ms)(^\s*Global\s*\{\s*\r?\n)(.*?)(^\s*\})", text)
     if not match:
-        raise SystemExit(f"LXPanel config has no Global block: {panel}")
+        suffix = "" if not text or text.endswith(("\n", "\r")) else eol
+        return text + suffix + eol.join(["Global {", "  height=24", "  iconsize=20",
+                                          "  fontsize=10", "  usefontsize=1", "}", ""])
     body = match.group(2)
     for key, value in (("height", "24"), ("iconsize", "20"), ("fontsize", "10"), ("usefontsize", "1")):
         pattern = re.compile(r"(?m)^(\s*" + re.escape(key) + r"\s*=)[^\r\n]*")
@@ -443,44 +445,11 @@ expected = [
 ]
 lines = text.splitlines()
 active = [line.strip() for line in lines if line.strip() and not line.lstrip().startswith("#")]
-if begin in lines or end in lines:
-    if lines.count(begin) != 1 or lines.count(end) != 1 or lines.index(begin) >= lines.index(end):
-        raise SystemExit("Malformed managed block in config.txt; refusing to change it")
-    if not all(line in active for line in expected):
-        raise SystemExit("Managed display block is incomplete; inspect config.txt before retrying")
-    raise SystemExit(0)
-
-by_key = {}
-for line in active:
-    if line.startswith("dtoverlay="):
-        value = line.split("=", 1)[1]
-        name = re.split(r"[:,]", value, maxsplit=1)[0].lower()
-        if re.search(r"mhs|mipi-dbi|ads7846|tft35|tft934|waveshare|ili948", name) and value != "mhs35ips:rotate=90":
-            raise SystemExit(f"Conflicting display/touch overlay: {line}")
-    if line.startswith("dtparam="):
-        param = line.split("=", 1)[1]
-        key = "dtparam:" + param.split("=", 1)[0]
-        value = param.split("=", 1)[1] if "=" in param else ""
-    elif "=" in line:
-        key, value = line.split("=", 1)
-    else:
-        key, _, value = line.partition(" ")
-    by_key.setdefault(key.strip(), []).append(value.strip())
-
-wanted = {
-    "hdmi_force_hotplug": ["1"], "dtparam:spi": ["on"],
-    "hdmi_group": ["2"],
-    "hdmi_mode": ["1", "87"], "hdmi_cvt": ["480 320 60 6 0 0 0"],
-    "hdmi_drive": ["2"],
-}
-for key, values in wanted.items():
-    actual = by_key.get(key, [])
-    if key == "hdmi_mode":
-        if actual and actual != values[:len(actual)]:
-            raise SystemExit(f"Conflicting {key} settings in config.txt: {actual}")
-    elif actual and actual != values:
-        raise SystemExit(f"Conflicting {key} setting in config.txt: {actual}")
-
+# Replace only Pi-Con's managed block; leave other boot settings intact.
+if begin in lines and end in lines and lines.index(begin) < lines.index(end):
+    start, stop = lines.index(begin), lines.index(end)
+    lines = lines[:start] + lines[stop + 1:]
+    text = eol.join(lines) + eol
 last_all = max((i for i, line in enumerate(lines) if re.fullmatch(r"\s*\[all\]\s*", line)), default=-1)
 effective = [line.strip() for line in lines[last_all + 1:] if line.strip() and not line.lstrip().startswith("#")]
 missing = [line for line in expected if line not in effective]
@@ -488,8 +457,7 @@ if not missing:
     raise SystemExit(0)
 if text and not text.endswith(("\n", "\r")):
     text += eol
-block = ["[all]", begin, *missing, end]
-text += eol.join(block) + eol
+text += eol.join(["[all]", begin, *missing, end]) + eol
 fd, temp_name = tempfile.mkstemp(prefix=".config.txt.picon-", dir=path.parent)
 try:
     original = path.stat()
@@ -594,6 +562,11 @@ Fonts: Nunito Sans Light 10 for LXDE and PCManFM
 Backup: $STATE_DIR/backups (created on first install)
 EOF
         ;;
+    backup)
+        [[ $TEST_MODE == 1 || $EUID -eq 0 ]] || fail "Backup requires root; run with sudo"
+        install -d -m 0700 "$STATE_DIR"
+        backup_state
+        ;;
     restore)
         [[ $TEST_MODE == 1 || $EUID -eq 0 ]] || fail "Restore requires root; run with sudo"
         restore_state
@@ -605,31 +578,16 @@ EOF
         ;;
     install)
         [[ $TEST_MODE == 1 || $EUID -eq 0 ]] || fail "Install requires root; run with sudo"
-        check_assets
-        check_system
-        check_boot_conflicts
-        check_desktop_templates
-        backup_state
         install_missing_packages
         [[ -f $EVDEV_SOURCE ]] || fail "Missing Xorg evdev rule after package installation"
         copy_templates
         configure_boot
-        copy_asset_if_absent_or_identical "$ASSET_DIR/mhs35ips.dtbo" "$OVERLAY_TARGET" "$EXPECTED_OVERLAY_SHA256"
-        copy_asset_if_absent_or_identical "$ASSET_DIR/99-calibration.conf" "$CALIBRATION_TARGET" "$EXPECTED_CALIBRATION_SHA256"
-        if [[ -e $EVDEV_TARGET ]]; then
-            [[ ! -L $EVDEV_TARGET ]] || fail "Refusing to follow symlink: $EVDEV_TARGET"
-            cmp -s "$EVDEV_TARGET" "$EVDEV_SOURCE" || fail "Refusing to replace a different Xorg evdev rule: $EVDEV_TARGET"
-        else
-            install -d -m 0755 "$(dirname -- "$EVDEV_TARGET")"
-            if [[ $TEST_MODE == 1 ]]; then
-                install -m 0644 "$EVDEV_SOURCE" "$EVDEV_TARGET"
-            else
-                install -o root -g root -m 0644 "$EVDEV_SOURCE" "$EVDEV_TARGET"
-            fi
-        fi
+        copy_asset "$ASSET_DIR/mhs35ips.dtbo" "$OVERLAY_TARGET"
+        copy_asset "$ASSET_DIR/99-calibration.conf" "$CALIBRATION_TARGET"
+        copy_asset "$EVDEV_SOURCE" "$EVDEV_TARGET"
         patch_text_files
         # The live module/input checks are expected to become true after the next user-initiated reboot.
         echo "Display files installed. No service, desktop session, or Raspberry Pi was restarted."
-        echo "Backup available with: sudo bash $0 --restore"
+        echo "Optional backup: sudo bash $0 --backup"
         ;;
 esac

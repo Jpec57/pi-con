@@ -1,19 +1,28 @@
 # 08 Deployment and operations
 
-## Deploying
+## Development and deployment
 
-From the Mac: `./scripts/deploy.sh` (reads `.env` for `PI_HOST`, `PI_USER`, `PI_PORT`, `PI_SSH_KEY_PATH`). A value given on the command line wins over `.env`: `PI_HOST=192.168.1.162 ./scripts/deploy.sh`.
+The owner confirmed that V3 retirement succeeded. Pi-Con was active, the installed HTML was unchanged and the archive was verified. Do not rerun retirement. The experimental sudoers profiles and transactions are retired.
 
-What it does, in order:
+The reference checkout is `/home/don_julius/Development/pi-con-main-review`. Use Codex Desktop and retain the managed permissions. The runtime can restrict the GCR socket or LAN access even when an execpolicy rule allows a launcher. Do not bypass these restrictions. The ASUS terminal remains available to the owner.
 
-1. Checks SSH (key only, `BatchMode`) and prints the Pi's architecture and Python version.
-2. Sends `pyproject.toml`, `README.md`, `requirements-pi.txt`, `src/` and `config/` as a tar stream. **`config/settings.json` and `config/skills.json` are overwritten on every deploy.**
-3. Merges only the AI keys and the MCP token from the Mac's `.env` into the Pi's private `.env` (mode 600), leaving the rest (Home Assistant token...) alone.
-4. On the Pi: installs `libportaudio2` and `python3-venv` if missing, creates `.venv`, installs `requirements-pi.txt` (with `--timeout 30 --retries 5`), installs openWakeWord with `--no-deps` (it demands `tflite-runtime`, which has no wheel for Python 3.13, so the ONNX backend is used), then runs `pi-con --download-models` (wake word, French STT, Piper voice, Needle).
-5. Writes `/etc/systemd/system/pi-con.service`, enables and restarts it.
-6. Waits 8 s and fails with the last 50 log lines if the service is not active.
+## Standard deployment
 
-Re-run it after every change. There is no rollback; the previous version is whatever is in git.
+The installed `picon-deploy` resolves the reference checkout's committed HEAD once and archives that exact commit. It prints the SHA before transfer and never deploys uncommitted changes. Review the SHA before approving deployment. No push is required. The installed launcher is a root-owned snapshot; when its source changes, review and install the matching snapshot first with `operations/asus/install.sh` from the reference checkout. The installer does not contact the Pi. It accepts replacement of the known previous Pi-Con launcher and refuses unknown replacements.
+
+The launcher uses the dedicated SSH configuration, GCR agent and strict host-key checking. It updates the application, including packaged HTML, and requests one service restart. It preserves existing personal settings, secrets, data and models. A successful command means the deployment commands completed and the restart was requested. It does not certify HTTP readiness.
+
+For a normal direct deployment, `./scripts/deploy.sh --main` fetches and archives `origin/main`; without `--main` it uses the current checkout. Add `--backup` to either command only when an application backup is desired. Backups go to `/home/pi-con/.local/state/pi-con/backups/` and are verified before the update. Existing backups are never removed by deployment.
+
+Run `/usr/local/bin/picon-health` independently for the service and HTTP diagnostic. Its failure does not roll back or invalidate a completed deployment. Tests such as `pytest` are available for targeted development checks and are not a deployment prerequisite.
+
+## Display installation
+
+`scripts/install-display.sh` installs the display, touch, LXDE and Chromium kiosk configuration. Installation does not run the optional verification or create a backup automatically. Run `--backup` separately to capture the managed files before installation, `--verify` to diagnose the configuration, and `--restore` to restore an explicitly captured backup. Historical backups remain available. No reboot is performed by the installer.
+
+## Recovery
+
+Resolve a failed transfer or package installation before retrying. If an application backup was explicitly created, inspect it with `tar -tzf` before restoring its application files on the Pi. Personal configuration and data are outside that archive. Recovery is manual; HTTP errors do not trigger rollback. The current installed HTML path is `/home/pi-con/pi-con/.venv/lib/python3.13/site-packages/pi_con/static/index.html`.
 
 ## The systemd unit
 
@@ -35,7 +44,7 @@ Re-run it after every change. There is no rollback; the previous version is what
 | `.state/secrets.json`, `ai.json`, `tts.json` | Keys saved from the UI, AI and voice choices | Yes (back to `.env` and settings defaults) |
 | `.state/recordings/` | The last 5 sentences (WAV + JSON) | Yes |
 | `models/` | Wake word, French STT, Piper voice, Needle | Yes, re-downloaded by the next deploy (slowly: see below) |
-| `.venv/` | Python environment | Yes, rebuilt |
+| `.venv/` | Python environment | No; reused and updated only to satisfy declared requirements |
 | `~/homeassistant` | Home Assistant Core, its own venv | No |
 
 ## Running day to day

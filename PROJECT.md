@@ -121,6 +121,10 @@ Recommendation: **ReSpeaker XVF3800** for the assistant itself; if spoken replie
 
 ## Roadmap / status
 
+Development and deployment have been simplified. V3 retirement is complete according to the owner. The reference worktree is `/home/don_julius/Development/pi-con-main-review`, using Codex Desktop and the existing ASUS SSH/GCR setup. Deployment does not require tests, HTTP checks or a backup. Those tools remain available on demand. The display installer supports explicit backup, verification and restoration. See [deployment operations](documentation/08-deployment-and-operations.md). The managed runtime may still restrict LAN or agent access; the ASUS terminal can run the installed launchers.
+
+Resume the functional roadmap after owner approval and deployment. The existing phases below remain the project priorities.
+
 Phase 1: wake word
 - [x] Fix crash `Could not open .../alexa_v0.1.tflite` (missing model files)
 - [x] Load only the configured model, explicit backend selection, detection cooldown

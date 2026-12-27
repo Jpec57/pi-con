@@ -1,0 +1,10 @@
+prefix_rule(
+    pattern = ["/usr/local/bin/picon-health"],
+    decision = "allow",
+    justification = "Pi-Con read-only health check"
+)
+prefix_rule(
+    pattern = ["/usr/local/bin/picon-deploy"],
+    decision = "allow",
+    justification = "Pi-Con deployment through the installed launcher"
+)

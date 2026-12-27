@@ -1,13 +1,24 @@
 #!/usr/bin/env bash
-# Deploy pi-con to the Raspberry Pi (4 or 5, 64-bit OS) over SSH. Run: ./scripts/deploy.sh
-# Copies the code, installs it in a venv on the Pi and (re)starts it as a systemd service.
-# Connection settings come from .env (see .env.example) or from the environment.
+# Update Pi-Con on the Raspberry Pi. Run: ./scripts/deploy.sh
 set -euo pipefail
-
 cd "$(dirname "$0")/.."
 
-# Values given on the command line win over .env: PI_HOST=192.168.1.20 ./scripts/deploy.sh
-env_host="${PI_HOST:-}"; env_user="${PI_USER:-}"; env_port="${PI_PORT:-}"
+UPDATE_MAIN=0
+MAKE_BACKUP=0
+for option in "$@"; do
+  case "$option" in
+    --main) UPDATE_MAIN=1 ;;
+    --backup) MAKE_BACKUP=1 ;;
+    *) echo "Usage: ./scripts/deploy.sh [--main] [--backup]" >&2; exit 2 ;;
+  esac
+done
+
+REPO_ROOT="$PWD"
+TEMP_SOURCE=""
+cleanup() { [ -z "$TEMP_SOURCE" ] || rm -rf -- "$TEMP_SOURCE"; }
+trap cleanup EXIT
+
+env_host="${PI_HOST:-}"
 if [ -f .env ]; then
   set -a
   # shellcheck disable=SC1091
@@ -15,66 +26,102 @@ if [ -f .env ]; then
   set +a
 fi
 [ -z "$env_host" ] || PI_HOST="$env_host"
-[ -z "$env_user" ] || PI_USER="$env_user"
-[ -z "$env_port" ] || PI_PORT="$env_port"
+: "${PI_HOST:=pi-con}"
+[[ $PI_HOST == pi-con ]] || {
+  echo "PI_HOST must use the SSH config alias 'pi-con'" >&2
+  exit 2
+}
+PI_TARGET_DIR=/home/pi-con/pi-con
+SERVICE=pi-con
+PI_USER=pi-con
 
-: "${PI_HOST:?Set PI_HOST in .env (see .env.example)}"
-PI_USER="${PI_USER:-pi}"
-PI_PORT="${PI_PORT:-22}"
-PI_TARGET_DIR="${PI_TARGET_DIR:-/home/$PI_USER/pi-con}"
-SERVICE="pi-con"
-
-SSH_OPTS=(-p "$PI_PORT" -o BatchMode=yes -o StrictHostKeyChecking=accept-new)
-if [ -n "${PI_SSH_KEY_PATH:-}" ]; then
-  KEY="${PI_SSH_KEY_PATH/#\~/$HOME}"
-  SSH_OPTS+=(-i "$KEY" -o IdentitiesOnly=yes)
+APP_SOURCE="$REPO_ROOT"
+if [ "$UPDATE_MAIN" -eq 1 ]; then
+  echo "==> Fetching origin/main without changing the local worktree"
+  git -C "$REPO_ROOT" fetch --quiet origin main
+  TEMP_SOURCE="$(mktemp -d "${TMPDIR:-/tmp}/picon-main.XXXXXXXX")"
+  git -C "$REPO_ROOT" archive --format=tar origin/main | tar -xf - -C "$TEMP_SOURCE"
+  APP_SOURCE="$TEMP_SOURCE"
 fi
 
-pi() { ssh "${SSH_OPTS[@]}" "$PI_USER@$PI_HOST" "$@"; }
+SSH_OPTS=(-o BatchMode=yes -o StrictHostKeyChecking=yes -o ConnectTimeout=10)
+pi() { ssh "${SSH_OPTS[@]}" "$PI_HOST" "$@"; }
 
-echo "==> Checking SSH connection to $PI_USER@$PI_HOST:$PI_PORT"
-pi "uname -m && python3 --version"
-
-echo "==> Sending code to $PI_TARGET_DIR"
+echo "==> Checking SSH alias, sudo and Raspberry Pi runtime"
+pi "id -un && uname -m && python3 --version && sudo -n true"
 pi "mkdir -p '$PI_TARGET_DIR'"
-COPYFILE_DISABLE=1 tar --no-xattrs -czf - pyproject.toml README.md requirements-pi.txt src config \
+
+if [ "$MAKE_BACKUP" -eq 1 ]; then
+echo "==> Backing up the installed application before updating"
+pi "bash -s" <<'BACKUP'
+set -euo pipefail
+cd /home/pi-con/pi-con
+if [ ! -e src ] && [ ! -e .venv ]; then
+  echo 'No existing application to back up.'
+  exit 0
+fi
+for item in pyproject.toml README.md requirements-pi.txt src .venv; do
+  [ -e "$item" ] || { echo "Incomplete installation: missing $item" >&2; exit 1; }
+done
+backup_dir=/home/pi-con/.local/state/pi-con/backups
+umask 077
+mkdir -p "$backup_dir"
+archive=$(mktemp "$backup_dir/application-XXXXXXXX.tar.gz")
+trap 'rm -f -- "$archive"' EXIT
+tar -czf "$archive" pyproject.toml README.md requirements-pi.txt src .venv
+tar -tzf "$archive" >/dev/null
+trap - EXIT
+echo "Application backup verified: $archive"
+BACKUP
+fi
+
+echo "==> Updating application code (personal config and data are excluded)"
+COPYFILE_DISABLE=1 tar --no-xattrs -czf - -C "$APP_SOURCE" pyproject.toml README.md requirements-pi.txt src \
   | pi "tar xzf - -C '$PI_TARGET_DIR'"
 
-# Optional secrets (AI keys, MCP token): merge only these lines into the Pi's private .env, keeping everything else there (HA_TOKEN...).
-SECRET_KEYS='OPENAI_API_KEY|ANTHROPIC_API_KEY|MCP_TOKEN'
-if grep -qE "^($SECRET_KEYS)=.+" .env 2>/dev/null; then
-  echo "==> Sending API keys / MCP token to $PI_TARGET_DIR/.env (private to $PI_USER)"
-  grep -E "^($SECRET_KEYS)=.+" .env | pi "umask 077; f='$PI_TARGET_DIR/.env'; touch \"\$f\"; { grep -vE '^($SECRET_KEYS)=' \"\$f\" || true; cat; } > \"\$f.new\" && mv \"\$f.new\" \"\$f\""
-fi
+# Seed defaults only for a new installation. Existing personal settings and skills remain untouched.
+seed_config() {
+  local name="$1" source="$APP_SOURCE/config/$1" destination="$PI_TARGET_DIR/config/$1"
+  [ -f "$source" ] || return 0
+  pi "mkdir -p '$PI_TARGET_DIR/config'; if [ -e '$destination' ] || [ -L '$destination' ]; then cat >/dev/null; else umask 077; tmp='$PI_TARGET_DIR/config/.$name.default.'\$\$; cat > \"\$tmp\"; chmod 0644 \"\$tmp\"; if ln \"\$tmp\" '$destination' 2>/dev/null; then :; elif [ -e '$destination' ] || [ -L '$destination' ]; then :; else rm -f \"\$tmp\"; exit 1; fi; rm -f \"\$tmp\"; fi" < "$source"
+}
+seed_config settings.json
+seed_config skills.json
 
-echo "==> Installing and restarting the service"
+echo "==> Installing only missing system packages"
 pi "bash -s" <<REMOTE
 set -euo pipefail
-cd '$PI_TARGET_DIR'
-
-if ! dpkg -s libportaudio2 >/dev/null 2>&1; then
-  export DEBIAN_FRONTEND=noninteractive
-  sudo -E apt-get update -qq
-  sudo -E apt-get install -y --no-install-recommends libportaudio2 python3-venv
+missing=0
+dpkg -s libportaudio2 >/dev/null 2>&1 || missing=1
+if [ ! -x '$PI_TARGET_DIR/.venv/bin/python' ]; then
+  dpkg -s python3-venv >/dev/null 2>&1 || missing=1
 fi
-
-[ -d .venv ] || python3 -m venv .venv
-.venv/bin/pip install --quiet --upgrade pip
-.venv/bin/pip install --quiet --upgrade --timeout 30 --retries 5 -r requirements-pi.txt
-.venv/bin/pip install --quiet --upgrade --no-deps 'openwakeword>=0.6,<0.7' .
+if [ "\$missing" -eq 1 ]; then
+  sudo -n apt-get update -qq
+  sudo -n apt-get install -y --no-install-recommends libportaudio2 python3-venv
+fi
+if [ ! -x '$PI_TARGET_DIR/.venv/bin/python' ]; then
+  python3 -m venv '$PI_TARGET_DIR/.venv'
+fi
+cd '$PI_TARGET_DIR'
+.venv/bin/python -m pip install --quiet --disable-pip-version-check -r requirements-pi.txt
+.venv/bin/python -m pip install --quiet --disable-pip-version-check --no-deps 'openwakeword>=0.6,<0.7'
+.venv/bin/python -m pip install --quiet --disable-pip-version-check --no-deps --force-reinstall .
 .venv/bin/pi-con --download-models
 
-PI_UID=\$(id -u "$PI_USER")  # evaluated on the Pi: the audio session (PipeWire) of this user
-sudo tee /etc/systemd/system/$SERVICE.service >/dev/null <<UNIT
+fragment=\$(systemctl show -p FragmentPath --value '$SERVICE')
+if [ -z "\$fragment" ]; then
+  uid=\$(id -u '$PI_USER')
+  sudo -n tee /etc/systemd/system/$SERVICE.service >/dev/null <<UNIT
 [Unit]
 Description=Pi-Con voice assistant
-After=network-online.target sound.target user@\$PI_UID.service
-Wants=user@\$PI_UID.service
+After=network-online.target sound.target user@\$uid.service
+Wants=user@\$uid.service
 
 [Service]
 User=$PI_USER
 SupplementaryGroups=audio
-Environment=XDG_RUNTIME_DIR=/run/user/\$PI_UID
+Environment=XDG_RUNTIME_DIR=/run/user/\$uid
 WorkingDirectory=$PI_TARGET_DIR
 ExecStart=$PI_TARGET_DIR/.venv/bin/pi-con
 Restart=always
@@ -83,18 +130,19 @@ RestartSec=3
 [Install]
 WantedBy=multi-user.target
 UNIT
+  sudo -n systemctl daemon-reload
+  sudo -n systemctl enable $SERVICE
+elif [ "\$fragment" = /dev/null ]; then
+  echo 'pi-con.service is masked; refusing to replace it' >&2
+  exit 1
+else
+  echo "Keeping existing service unit: \$fragment"
+fi
 
-sudo systemctl daemon-reload
-sudo systemctl enable $SERVICE >/dev/null 2>&1
-sudo systemctl restart $SERVICE
+sudo -n systemctl restart $SERVICE
+echo 'DEPLOY=PASS application updated and service restart requested. HTTP diagnostics are optional.'
+
 REMOTE
 
-echo "==> Verifying the service stays up"
-sleep 8
-if [ "$(pi "systemctl is-active $SERVICE" || true)" != "active" ]; then
-  echo "Service is not healthy. Last logs:" >&2
-  pi "journalctl -u $SERVICE -n 50 --no-pager" >&2 || true
-  exit 1
-fi
-echo "==> UI: http://$PI_HOST:8080"
-echo "==> Deployed. Follow logs with: ssh -p $PI_PORT $PI_USER@$PI_HOST journalctl -fu $SERVICE"
+PI_URL_HOST=$(ssh "${SSH_OPTS[@]}" -G "$PI_HOST" | awk '$1 == "hostname" { print $2; exit }')
+echo "==> Pi-Con updated at http://${PI_URL_HOST:-$PI_HOST}:8080"
