@@ -110,7 +110,8 @@ class WakeWordListener:
         try:
             self.frames.put_nowait(indata[:, 0].copy())
         except queue.Full:
-            logger.warning("Audio queue full; dropping frame")
+            # Avoid logging from the real-time audio callback.
+            self.debug.dropped_frames += 1
 
     def _replay_wav(self) -> None:
         """Feed the file in real time, forever, so it can be tested without a microphone."""
@@ -219,6 +220,14 @@ class WakeWordListener:
     def _announce_capture(self, active: bool) -> None:
         self.bus.publish("capture", persist=False, active=active)
 
+    def _resume_capture(self) -> None:
+        if self.wav_frames is None and self._stream is None:
+            try:
+                self._start_stream()
+            except Exception:
+                logger.exception("Could not resume audio input; requesting a reopen")
+                self._restart_audio.set()
+
     def _finish_utterance_with_capture_paused(self, utterance, current_text: str) -> tuple[str, bool]:
         """Finish buffered/offline recognition without filling the bounded mic queue."""
         self.bus.publish("status", state="info", message="Finalizing local speech recognition")
@@ -236,8 +245,24 @@ class WakeWordListener:
             logger.exception("Could not finalize local speech recognition")
             return current_text, True
         finally:
-            if self.wav_frames is None and self._stream is None:
-                self._start_stream()
+            self._resume_capture()
+
+    def _transcribe_recording_with_capture_paused(self, samples: np.ndarray) -> str:
+        """Decode a microphone test without filling the live capture queue."""
+        if self.wav_frames is None:
+            self._close_stream()
+        while True:
+            try:
+                self.frames.get_nowait()
+            except queue.Empty:
+                break
+        try:
+            return self.transcriber.transcribe(samples) if self.transcriber is not None else ""
+        except Exception:
+            logger.exception("Could not transcribe microphone test; keeping the recording")
+            return ""
+        finally:
+            self._resume_capture()
 
     def run_forever(self) -> None:
         source = "wav file replay" if self.wav_frames is not None else "microphone"
@@ -247,6 +272,8 @@ class WakeWordListener:
             self.bus.publish("status", state="listening", message=message)
             last_wake = float("-inf")
             last_publish = 0.0
+            last_drop_report = 0.0
+            reported_drops = self.debug.dropped_frames
             peak_score = peak_level = 0.0
             utterance: Utterance | None = None
             utterance_started = 0.0
@@ -256,6 +283,11 @@ class WakeWordListener:
             test_frames: list[np.ndarray] = []
             test_until = 0.0
             while True:
+                now = time.monotonic()
+                if self.debug.dropped_frames != reported_drops and now - last_drop_report >= 5:
+                    logger.warning("Audio queue full; %d frames dropped", self.debug.dropped_frames - reported_drops)
+                    reported_drops = self.debug.dropped_frames
+                    last_drop_report = now
                 # Apply UI-requested engine changes only between utterances. Stop
                 # capture while replacing native model memory so the bounded mic
                 # queue cannot overflow during a slow load.
@@ -321,7 +353,7 @@ class WakeWordListener:
                         test_until = 0.0
                         self._announce_capture(False)
                         samples = np.concatenate(test_frames)
-                        text = self.transcriber.transcribe(samples) if self.transcriber is not None else ""
+                        text = self._transcribe_recording_with_capture_paused(samples)
                         self.bus.publish("recording", persist=False, **self.recordings.add(samples, text=text, local=text, kind="test"))
                         self.model.reset()
                     continue

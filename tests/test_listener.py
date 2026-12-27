@@ -266,3 +266,50 @@ def test_stop_throws_the_utterance_away(monkeypatch):
     assert Utterance.cancelled
     assert not [e for e in events if e["type"] == "transcript"]
     assert events[-1]["type"] == "capture" and events[-1]["cancelled"]
+
+
+def test_recording_decode_failure_resumes_capture(monkeypatch):
+    import queue
+    import threading
+
+    wl = listener.WakeWordListener.__new__(listener.WakeWordListener)
+    wl.wav_frames = None
+    wl._stream = object()
+    wl._restart_audio = threading.Event()
+    wl.frames = queue.Queue()
+    wl.frames.put(np.zeros(1280, dtype=np.int16))
+    actions = []
+
+    def close():
+        actions.append("close")
+        wl._stream = None
+
+    def start():
+        actions.append("start")
+        wl._stream = object()
+
+    class Transcriber:
+        def transcribe(self, _samples):
+            assert wl._stream is None and wl.frames.empty()
+            actions.append("decode")
+            raise TimeoutError("simulated")
+
+    wl.transcriber = Transcriber()
+    monkeypatch.setattr(wl, "_close_stream", close)
+    monkeypatch.setattr(wl, "_start_stream", start)
+    assert wl._transcribe_recording_with_capture_paused(np.zeros(1280, dtype=np.int16)) == ""
+    assert actions == ["close", "decode", "start"]
+
+
+def test_audio_callback_counts_dropped_frames():
+    import queue
+    from pi_con.debug import DebugState
+
+    wl = listener.WakeWordListener.__new__(listener.WakeWordListener)
+    wl.frames = queue.Queue(maxsize=1)
+    wl.debug = DebugState()
+    frame = np.zeros((1280, 1), dtype=np.int16)
+    wl._capture(frame, 1280, None, None)
+    wl._capture(frame, 1280, None, None)
+    assert wl.frames.qsize() == 1
+    assert wl.debug.snapshot()["audio"]["dropped_frames"] == 1

@@ -133,11 +133,23 @@ LAN or GCR-agent access, even when a launcher rule allows a command. The owner
 used the ASUS terminal for deployment. No sandbox bypass or new approval
 mechanism is part of the project. See [deployment operations](documentation/08-deployment-and-operations.md).
 
-Next functional priority — investigate the intermittent local STT worker
-timeouts reported on the Pi in the latest functional log. Start with a
-targeted reproduction and the existing STT diagnostics, then address the
-identified cause. The experimental alternative-engine selector remains
-separate until its results are validated on the target hardware.
+### Functional priority — local STT reliability
+
+The targeted local correction retains buffered offline utterances until
+finalization, bounds live worker waits, and avoids blocking the audio callback
+on log writes. Microphone-test decoding pauses and resumes capture. Startup
+and live RPC timing are available in the local STT snapshot. Targeted
+audio-free tests cover these paths.
+
+The owner supplied the pre-correction Raspberry baseline on 2026-12-27.
+The five-second sample showed 47–53% service CPU, stable 632 MiB RSS and no
+observed hardware saturation. The journal sample reported zero worker
+timeouts and four audio drops. Zipformer and its parameters remain unchanged.
+The targeted corrections passed 25 local tests and are ready for deployment
+after owner approval. The existing experimental alternative-engine selector
+remains separate. See
+[local speech handling](documentation/02-audio-and-speech-to-text.md) and
+[previous measurements](documentation/10-transcription-options.md).
 
 Phase 1: wake word
 - [x] Fix crash `Could not open .../alexa_v0.1.tflite` (missing model files)

@@ -29,6 +29,7 @@ class DebugState:
         self.frames = 0
         self.last_frame = time.monotonic()  # monotonic time of the last audio block from the mic
         self.overflows = 0
+        self.dropped_frames = 0
         self.stalls = 0
         self.stream_restarts = 0
         self.capture_rate: int | None = None
@@ -47,6 +48,7 @@ class DebugState:
                 "blocks": self.frames,
                 "last_block_age_s": round(time.monotonic() - self.last_frame, 1),
                 "overflows": self.overflows,
+                "dropped_frames": self.dropped_frames,
                 "stalls": self.stalls,
                 "stream_restarts": self.stream_restarts,
                 "last_error": self.last_error,

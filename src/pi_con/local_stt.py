@@ -23,6 +23,8 @@ RATE = 16_000
 FRAME = 1_280
 DEFAULT_LOAD_TIMEOUT = 120.0
 DEFAULT_RPC_TIMEOUT = 30.0
+# Live frames must not hold the microphone loop for the full offline decode timeout.
+LIVE_RPC_TIMEOUT = 3.0
 
 
 @dataclass(frozen=True)
@@ -265,11 +267,19 @@ class _VoskUtterance:
 def _worker_main(connection, model_id: str, language: str, model_dir: str, threads: int) -> None:
     try:
         engine = _Engine(model_id, language, model_dir, threads)
+        load_started = time.perf_counter()
         engine.load()
+        load_seconds = time.perf_counter() - load_started
         # Exercise the recognizer before the parent can publish this engine as active.
         import numpy as np
+        warmup_started = time.perf_counter()
         engine.transcribe(np.zeros(RATE // 4, dtype=np.int16))
-        connection.send({"ok": True, "kind": engine.kind})
+        warmup_seconds = time.perf_counter() - warmup_started
+        resources = _resource_snapshot()
+        if resources["cpu_seconds"] is not None:
+            resources["cpu_seconds"] /= 1_000_000
+        connection.send({"ok": True, "kind": engine.kind, "load_seconds": load_seconds,
+                         "warmup_seconds": warmup_seconds, "resources": resources})
         utterance = None
         while True:
             request = connection.recv()
@@ -283,9 +293,12 @@ def _worker_main(connection, model_id: str, language: str, model_dir: str, threa
             elif command == "frame" and utterance is not None:
                 import numpy as np
                 text, finished = utterance.accept(np.frombuffer(request["pcm"], dtype=np.int16))
+                needs_finalization = bool(getattr(utterance, "needs_finalization", False))
                 connection.send({"ok": True, "text": text, "finished": finished,
-                                 "finalization_required": bool(getattr(utterance, "needs_finalization", False))})
-                if finished:
+                                 "finalization_required": needs_finalization})
+                # Offline engines keep the buffered utterance until the parent
+                # pauses capture and explicitly requests "finish".
+                if finished and not needs_finalization:
                     utterance = None
             elif command == "finish" and utterance is not None:
                 text, finished = utterance.finish() if hasattr(utterance, "finish") else (utterance.local_text, True)
@@ -303,6 +316,10 @@ def _worker_main(connection, model_id: str, language: str, model_dir: str, threa
                                  "mem_available_bytes": after["mem_available_bytes"],
                                  "swap_used_before_bytes": before["swap_used_bytes"],
                                  "swap_used_bytes": after["swap_used_bytes"]})
+            else:
+                # Reply to invalid state transitions instead of leaving the
+                # parent waiting for an RPC timeout.
+                connection.send({"ok": False, "error": "Invalid STT worker command or no active utterance"})
     except BaseException as error:
         try:
             connection.send({"ok": False, "error": f"{type(error).__name__}: {error}"})
@@ -320,41 +337,52 @@ class ProcessWorker:
         self.process = None
         self.connection = None
         self.kind = spec.family
+        self.startup_metrics: dict[str, Any] = {}
         self._rpc_lock = threading.Lock()
 
     def start(self) -> None:
         context = multiprocessing.get_context("spawn")
         parent, child = context.Pipe()
         process = context.Process(target=_worker_main, args=(child, self.spec.id, self.language, str(self.spec.model_dir), self.threads), daemon=True)
-        process.start()
+        try:
+            process.start()
+        except BaseException:
+            parent.close()
+            child.close()
+            raise
         child.close()
         self.process, self.connection = process, parent
-        if not parent.poll(self.load_timeout):
-            self.stop()
-            raise TimeoutError(f"model load exceeded {self.load_timeout:g}s")
-        response = parent.recv()
-        if not response.get("ok"):
-            self.stop()
-            raise RuntimeError(response.get("error", "model worker failed to load"))
+        try:
+            if not parent.poll(self.load_timeout):
+                raise TimeoutError(f"model load exceeded {self.load_timeout:g}s")
+            response = parent.recv()
+            if not response.get("ok"):
+                raise RuntimeError(response.get("error", "model worker failed to load"))
+        except Exception:
+            self.stop(force=True)
+            raise
         self.kind = response.get("kind", self.kind)
+        self.startup_metrics = {key: response[key] for key in ("load_seconds", "warmup_seconds", "resources")
+                                if key in response}
 
     def request(self, payload: dict, timeout: float | None = None) -> dict:
         with self._rpc_lock:
             if not self.process or not self.process.is_alive() or not self.connection:
                 raise RuntimeError("STT worker is not running")
             self.connection.send(payload)
-            if not self.connection.poll(self.rpc_timeout if timeout is None else timeout):
-                self.stop()
-                raise TimeoutError("STT worker response timed out")
+            wait = self.rpc_timeout if timeout is None else timeout
+            if not self.connection.poll(wait):
+                self.stop(force=True)
+                raise TimeoutError(f"STT worker {payload.get('command', 'request')} response timed out after {wait:g}s")
             response = self.connection.recv()
             if not response.get("ok"):
                 raise RuntimeError(response.get("error", "STT worker error"))
             return response
 
-    def stop(self) -> None:
+    def stop(self, force: bool = False) -> None:
         process, connection = self.process, self.connection
         self.process, self.connection = None, None
-        if connection:
+        if connection and not force:
             try:
                 if process and process.is_alive():
                     connection.send({"command": "close"})
@@ -362,8 +390,11 @@ class ProcessWorker:
                         connection.recv()
             except (BrokenPipeError, EOFError, OSError):
                 pass
+        if connection:
             connection.close()
         if process:
+            if force and process.is_alive():
+                process.terminate()
             process.join(timeout=2.0)
             if process.is_alive():
                 process.terminate()
@@ -378,28 +409,50 @@ class WorkerUtterance:
         self.manager, self.worker, self.source, self.local_text = manager, worker, source, ""
         self.started = time.monotonic()
         self.needs_finalization = False
+        self.frame_count = 0
+        self.frame_rpc_seconds = 0.0
+        self.max_frame_rpc_seconds = 0.0
+        self.finish_rpc_seconds = 0.0
+
+    def _record_timing(self):
+        # Round-trip timings include worker scheduling and IPC, not only inference.
+        with self.manager._lock:
+            self.manager.last_worker_timing = {
+                "frames": self.frame_count,
+                "frame_rpc_seconds": self.frame_rpc_seconds,
+                "max_frame_rpc_seconds": self.max_frame_rpc_seconds,
+                "finish_rpc_seconds": self.finish_rpc_seconds,
+            }
 
     def cancel(self):
         with self.manager._lock:
             self.manager._utterance_active = False  # the worker starts afresh at the next "new" command
 
     def accept(self, frame):
+        started = time.perf_counter()
         try:
-            response = self.worker.request({"command": "frame", "pcm": frame.astype("int16", copy=False).tobytes()})
+            response = self.worker.request({"command": "frame", "pcm": frame.astype("int16", copy=False).tobytes()},
+                                           timeout=min(LIVE_RPC_TIMEOUT, self.manager.rpc_timeout))
         except Exception as error:
             with self.manager._lock:
                 self.manager._utterance_active = False
             self.manager._queue_safe_fallback(error)
             return self.local_text, True
+        elapsed = time.perf_counter() - started
+        self.frame_count += 1
+        self.frame_rpc_seconds += elapsed
+        self.max_frame_rpc_seconds = max(self.max_frame_rpc_seconds, elapsed)
         self.local_text = response["text"]
         self.needs_finalization = bool(response.get("finalization_required"))
         if response["finished"] and not self.needs_finalization:
+            self._record_timing()
             with self.manager._lock:
                 self.manager._utterance_active = False
             self.manager.note_final(self.local_text, self.source, time.monotonic() - self.started)
         return self.local_text, response["finished"]
 
     def finish(self):
+        started = time.perf_counter()
         try:
             response = self.worker.request({"command": "finish"})
         except Exception as error:
@@ -407,6 +460,8 @@ class WorkerUtterance:
                 self.manager._utterance_active = False
             self.manager._queue_safe_fallback(error)
             return self.local_text, True
+        self.finish_rpc_seconds = time.perf_counter() - started
+        self._record_timing()
         self.local_text = response["text"]
         self.needs_finalization = False
         with self.manager._lock:
@@ -437,6 +492,7 @@ class ManagedTranscriber:
         self.last_error: str | None = None
         self.load_seconds: float | None = None
         self.last_transcription: dict[str, Any] | None = None
+        self.last_worker_timing: dict[str, Any] | None = None
         self._saved_id = "zipformer-fr"
         self._saved_language = "fr"
         try:
@@ -583,12 +639,14 @@ class ManagedTranscriber:
     def start_utterance(self):
         with self._lock:
             worker, source = self.worker, self.active_id
+            if self._diagnostic_active or self.loading:
+                return _FailedUtterance()
             if worker is None or source is None:
                 self._queue_safe_fallback(RuntimeError(self.last_error or "local STT is unavailable"))
                 return _FailedUtterance()
             self._utterance_active = True
         try:
-            worker.request({"command": "new"})
+            worker.request({"command": "new"}, timeout=min(LIVE_RPC_TIMEOUT, self.rpc_timeout))
         except Exception as error:
             with self._lock:
                 self._utterance_active = False
@@ -658,6 +716,8 @@ class ManagedTranscriber:
                        if last else None)
         return {"models": entries, "active_model": self.active_id, "active_language": self.language,
                 "loading": self.loading, "error": self.last_error, "load_seconds": self.load_seconds,
+                "startup_metrics": getattr(self.worker, "startup_metrics", {}),
+                "last_worker_timing": self.last_worker_timing,
                 "last_transcription": last_public, "pending": self._pending is not None,
                 "diagnostic_busy": self._diagnostic_active,
                 "source": "local"}

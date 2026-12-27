@@ -139,6 +139,114 @@ def test_worker_timeout_schedules_fallback_at_boundary(manager, monkeypatch):
     assert manager.active_id == "zipformer-fr"
 
 
+def test_offline_worker_keeps_buffer_until_finish(monkeypatch):
+    class Engine:
+        kind = "offline"
+
+        def __init__(self, *_args):
+            self.utterance = None
+
+        def load(self):
+            pass
+
+        def transcribe(self, _samples):
+            return "phrase finale"
+
+        def new_utterance(self):
+            self.utterance = _OfflineUtterance(self)
+            return self.utterance
+
+    engine = Engine()
+    monkeypatch.setattr(local_stt, "_Engine", lambda *_args: engine)
+
+    class Connection:
+        def __init__(self):
+            self.responses = []
+            self.requests = iter([
+                {"command": "new"},
+                {"command": "frame", "pcm": np.full(1280, 1000, dtype=np.int16).tobytes()},
+                {"command": "frame", "pcm": np.zeros(1280, dtype=np.int16).tobytes()},
+                {"command": "finish"},
+                {"command": "finish"},
+                {"command": "close"},
+            ])
+
+        def recv(self):
+            request = next(self.requests)
+            if request["command"] == "frame" and not np.frombuffer(request["pcm"], dtype=np.int16).any():
+                engine.utterance.last_voice -= 2
+            return request
+
+        def send(self, response):
+            self.responses.append(response)
+
+        def close(self):
+            pass
+
+    connection = Connection()
+    local_stt._worker_main(connection, "canary-fr", "fr", "unused", 2)
+    assert connection.responses[0]["load_seconds"] >= 0
+    assert connection.responses[0]["warmup_seconds"] >= 0
+    assert connection.responses[3]["finalization_required"] is True
+    assert connection.responses[4] == {"ok": True, "text": "phrase finale", "finished": True}
+    assert connection.responses[5]["ok"] is False
+
+
+def test_timed_out_worker_is_terminated_without_waiting_for_close():
+    class Process:
+        alive = True
+
+        def is_alive(self):
+            return self.alive
+
+        def terminate(self):
+            self.alive = False
+
+        def join(self, timeout):
+            assert timeout is not None
+
+    class Connection:
+        def __init__(self):
+            self.sent = []
+            self.closed = False
+
+        def send(self, value):
+            self.sent.append(value)
+
+        def poll(self, _timeout):
+            return False
+
+        def close(self):
+            self.closed = True
+
+    worker = local_stt.ProcessWorker(local_stt.default_catalog("zip")["zipformer-fr"], "fr", 2, 120, 30)
+    process, connection = Process(), Connection()
+    worker.process, worker.connection = process, connection
+    with pytest.raises(TimeoutError):
+        worker.request({"command": "frame"}, timeout=local_stt.LIVE_RPC_TIMEOUT)
+    assert not process.alive and connection.closed
+    assert connection.sent == [{"command": "frame"}]
+
+
+def test_live_requests_use_short_timeout_and_do_not_compete_with_diagnostics(manager):
+    manager.start_initial()
+    calls = []
+
+    def request(payload, timeout=None):
+        calls.append((payload["command"], timeout))
+        return {"ok": True, "text": "bonjour", "finished": True}
+
+    manager.worker.request = request
+    manager._diagnostic_active = True
+    assert manager.start().accept(np.zeros(1280, dtype=np.int16)) == ("", True)
+    assert calls == []
+    manager._diagnostic_active = False
+    utterance = manager.start()
+    assert utterance.accept(np.zeros(1280, dtype=np.int16)) == ("bonjour", True)
+    assert calls == [("new", local_stt.LIVE_RPC_TIMEOUT), ("frame", local_stt.LIVE_RPC_TIMEOUT)]
+    assert manager.last_worker_timing["frames"] == 1
+
+
 def test_diagnostic_transcribes_local_recording_without_command_event(tmp_path, manager, monkeypatch):
     import wave
     from pi_con.recordings import RecordingStore

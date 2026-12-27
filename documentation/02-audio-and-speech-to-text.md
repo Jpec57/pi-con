@@ -77,3 +77,111 @@ A pause of more than a second in the middle of a sentence cuts the sentence in t
 ## Vocabulary hint
 
 The OpenAI request carries a short prompt ("Commandes vocales pour la maison : Jarvis, caméra, vidéo, Rabbit, allume, éteins, ferme, montre."). It helps the model spell "Rabbit" and "Jarvis", but a prompt made of commands can also be echoed back when the audio is mostly silence: one test returned "Jarvis, allume." for a clip in which the speaker said something else. See [10](10-transcription-options.md).
+
+## Local worker reliability — 2026-12-27
+
+The previous measurements in [10](10-transcription-options.md) found identical
+live and offline Zipformer text on five recordings. They measured cloud
+latency, not local worker CPU or RAM. The experimental engine guide records
+no comparable per-engine Pi measurements. Do not infer a local CPU bottleneck
+from the cloud timings.
+
+An offline worker previously discarded its buffered utterance at the endpoint
+before the parent sent `finish`. That request could wait for the full RPC
+timeout. The worker now retains the buffer until finalization. This defect
+applies to buffered offline engines; the cause of the reported intermittent
+timeouts with the default streaming Zipformer remains unconfirmed.
+
+### Raspberry baseline before correction
+
+The owner supplied the following pre-correction diagnostic on 2026-12-27.
+During the five-second sample, service CPU was 52, 47, 48, 53 and 51 percent,
+with RSS stable at 632 MiB. MemAvailable was 931712 kB. SwapTotal was
+1888252 kB and SwapFree 1678544 kB. The sample showed no hardware saturation.
+Existing swap usage alone does not establish current memory pressure.
+
+The bounded journal sample reported zero worker timeouts, worker failures,
+load failures or audio overflows, and four audio drops. These event counts
+cover the sampled journal, not necessarily the five-second CPU interval.
+The baseline does not establish the cause of earlier intermittent timeouts.
+Zipformer and its recognition parameters remain unchanged.
+
+Live frame and new-utterance RPCs now use a maximum of 3 seconds, while
+offline finalization retains the existing 30-second RPC budget and model
+startup the existing 120-second budget. A timed-out process is terminated
+without waiting for a graceful close. Model changes and diagnostic requests
+remain serialized with live speech. Microphone tests pause capture during
+decoding and resume it even on a decode error. Audio queue drops are counted
+in the audio debug snapshot and logged in batches outside the callback.
+
+The existing local STT settings snapshot exposes `startup_metrics` for model
+load, warm-up, peak RSS and process CPU time, and `last_worker_timing` for
+frame and finalization round trips. These include IPC and scheduling time.
+The values are available after deploying this change. Existing saved-recording
+diagnostics still provide per-decode CPU, elapsed time, memory and text scores.
+Use the same recording for quality comparisons and keep audio local. A brief
+service CPU/RSS sample and counts of relevant journal events on the Pi help
+distinguish CPU contention, memory pressure and worker stalls. The baseline
+above has been collected; the command below is retained for optional
+troubleshooting.
+
+Run this read-only command from ASUS. Speak one short sentence while the
+five samples are collected. It reports aggregate service CPU and RSS, free
+memory, the selected engine and counts of recent events without printing
+transcripts or process arguments. RSS sums can double-count shared pages.
+The settings endpoint assumes the default UI port 8080.
+
+```bash
+ssh -T -o BatchMode=yes pi-con 'python3 -' <<'PY'
+import json, os, subprocess, time, urllib.request
+from pathlib import Path
+
+def run(args):
+    return subprocess.run(args, capture_output=True, text=True, timeout=20)
+
+group = run(["systemctl", "show", "--no-pager", "pi-con.service", "-p", "ControlGroup", "--value"]).stdout.strip()
+if not group.startswith("/"):
+    raise SystemExit("Service cgroup unavailable")
+procs = Path("/sys/fs/cgroup") / group.lstrip("/") / "cgroup.procs"
+ticks, page = os.sysconf("SC_CLK_TCK"), os.sysconf("SC_PAGE_SIZE")
+
+def sample():
+    values = {}
+    for pid in procs.read_text().split():
+        try:
+            fields = Path("/proc", pid, "stat").read_text().rsplit(") ", 1)[1].split()
+            values[pid] = (int(fields[11]) + int(fields[12]), int(fields[21]) * page)
+        except (OSError, IndexError, ValueError):
+            pass
+    return values
+
+previous, start = sample(), time.monotonic()
+for _ in range(5):
+    time.sleep(1)
+    current, now = sample(), time.monotonic()
+    cpu = sum(max(0, v[0] - previous[p][0]) for p, v in current.items() if p in previous)
+    print(f"service CPU={100*cpu/ticks/(now-start):.0f}% RSS={sum(v[1] for v in current.values())//1048576} MiB processes={len(current)}")
+    previous, start = current, now
+for line in Path("/proc/meminfo").read_text().splitlines():
+    if line.startswith(("MemAvailable:", "SwapTotal:", "SwapFree:")):
+        print(line)
+try:
+    with urllib.request.urlopen("http://127.0.0.1:8080/settings", timeout=3) as response:
+        stt = json.load(response).get("local_stt") or {}
+    print("STT", {k: stt.get(k) for k in ("active_model", "load_seconds", "startup_metrics", "last_worker_timing")})
+except (OSError, ValueError):
+    print("STT settings unavailable on port 8080")
+args = ["journalctl", "-u", "pi-con.service", "--since", "24 hours ago", "-n", "2000", "--no-pager", "-o", "cat"]
+logs = run(["sudo", "-n", *args])
+if logs.returncode:
+    logs = run(args)
+if logs.returncode:
+    print("Journal unavailable")
+else:
+    lines = logs.stdout.lower().splitlines()
+    for label, term in [("worker timeout", "response timed out"), ("worker failure", "local stt worker failed"),
+                        ("load failure", "could not start"), ("audio drops", "audio queue full"),
+                        ("audio overflow", "input overflow")]:
+        print(label, sum(term in line for line in lines))
+PY
+```
