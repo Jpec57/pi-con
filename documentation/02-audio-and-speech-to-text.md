@@ -117,29 +117,60 @@ in the audio debug snapshot and logged in batches outside the callback.
 The existing local STT settings snapshot exposes `startup_metrics` for model
 load, warm-up, peak RSS and process CPU time, and `last_worker_timing` for
 frame and finalization round trips. These include IPC and scheduling time.
-The values are available after deploying this change. Existing saved-recording
+The values are available in the deployed correction. Existing saved-recording
 diagnostics still provide per-decode CPU, elapsed time, memory and text scores.
 Use the same recording for quality comparisons and keep audio local. A brief
 service CPU/RSS sample and counts of relevant journal events on the Pi help
 distinguish CPU contention, memory pressure and worker stalls. The baseline
-above has been collected; the command below is retained for optional
-troubleshooting.
+above has been collected; the command below samples the deployed version.
 
-Run this read-only command from ASUS. Speak one short sentence while the
-five samples are collected. It reports aggregate service CPU and RSS, free
-memory, the selected engine and counts of recent events without printing
-transcripts or process arguments. RSS sums can double-count shared pages.
-The settings endpoint assumes the default UI port 8080.
+### Owner-confirmed deployment and comparison
+
+Commit `43c50c0cf43dd181c3b547ec0bea7c6b2fced69c` was deployed successfully
+on 2026-12-27 at 21:21 (`DEPLOY=PASS`), as reported by the owner. The baseline
+above remains the pre-correction reference. No post-correction measurements
+have been collected yet.
+
+The read-only ASUS command below samples the running service for 30 seconds.
+Speak two or three short, harmless phrases during the sample. It uses the
+existing UI on port 8080 and does not change settings, record audio, start a
+second model, or display transcripts. A different UI port makes the STT and
+audio API fields unavailable. It reports the first five CPU/RSS samples for
+comparison with the baseline and a separate 30-second summary. RSS sums can
+double-count shared pages. CPU is expressed in percent of one core.
+
+The old audio-drop count is a count of journal entries. The new
+`dropped_frames` delta counts frames during the sample. Journal windows also
+differ, so event counts are not directly comparable. The new timing fields
+have no pre-correction baseline. End-to-end time includes the spoken phrase
+and any cloud wait. Worker RPC times include IPC and scheduling. A zero
+finalization time on streaming Zipformer can mean no explicit finish RPC.
+Polling may miss intervening utterances. Missing values mean unavailable data.
+Existing saved-recording diagnostics, if present, are reported separately.
+Their execution timestamps are unavailable, so they cannot be attributed
+reliably to either side of the deployment. No new offline decode is started.
 
 ```bash
 ssh -T -o BatchMode=yes pi-con 'python3 -' <<'PY'
-import json, os, subprocess, time, urllib.request
+import http.client, json, os, statistics, subprocess, time
 from pathlib import Path
+
+def api(path):
+    try:
+        conn = http.client.HTTPConnection("127.0.0.1", 8080, timeout=2)
+        conn.request("GET", path)
+        response = conn.getresponse()
+        data = json.loads(response.read(2_000_000)) if response.status == 200 else {}
+        conn.close()
+        return data
+    except (OSError, ValueError, http.client.HTTPException):
+        return {}
 
 def run(args):
     return subprocess.run(args, capture_output=True, text=True, timeout=20)
 
-group = run(["systemctl", "show", "--no-pager", "pi-con.service", "-p", "ControlGroup", "--value"]).stdout.strip()
+group = run(["systemctl", "show", "--no-pager", "pi-con.service",
+             "-p", "ControlGroup", "--value"]).stdout.strip()
 if not group.startswith("/"):
     raise SystemExit("Service cgroup unavailable")
 procs = Path("/sys/fs/cgroup") / group.lstrip("/") / "cgroup.procs"
@@ -149,29 +180,100 @@ def sample():
     values = {}
     for pid in procs.read_text().split():
         try:
-            fields = Path("/proc", pid, "stat").read_text().rsplit(") ", 1)[1].split()
-            values[pid] = (int(fields[11]) + int(fields[12]), int(fields[21]) * page)
+            f = Path("/proc", pid, "stat").read_text().rsplit(") ", 1)[1].split()
+            values[pid] = (int(f[11]) + int(f[12]), int(f[21]) * page)
         except (OSError, IndexError, ValueError):
             pass
     return values
 
-previous, start = sample(), time.monotonic()
-for _ in range(5):
+def memory():
+    return {line.split(":")[0]: int(line.split()[1])
+            for line in Path("/proc/meminfo").read_text().splitlines()
+            if line.startswith(("MemAvailable:", "SwapTotal:", "SwapFree:"))}
+
+def audio():
+    return api("/debug").get("audio") or {}
+
+def stt():
+    return api("/settings").get("local_stt") or {}
+
+def counter_delta(a, b, key):
+    x, y = a.get(key), b.get(key)
+    return y - x if isinstance(x, int) and isinstance(y, int) and y >= x else None
+
+print("Reference before correction: CPU 52/47/48/53/51%; RSS 632 MiB;",
+      "MemAvailable 931712 kB; SwapTotal 1888252 kB; SwapFree 1678544 kB")
+print("Reference journal: timeouts 0, worker failures 0, load failures 0,",
+      "audio-drop log entries 4, audio overflows 0 (bounded 24h/2000 lines)")
+print("After correction: speak 2-3 short harmless phrases during the next 30s.", flush=True)
+started = int(time.time())
+mem_before, audio_before, initial = memory(), audio(), stt()
+last_timing = initial.get("last_worker_timing")
+last_transcript = initial.get("last_transcription")
+timings, transcripts, cpus, rss = [], [], [], []
+previous, last = sample(), time.monotonic()
+for _ in range(30):
     time.sleep(1)
     current, now = sample(), time.monotonic()
-    cpu = sum(max(0, v[0] - previous[p][0]) for p, v in current.items() if p in previous)
-    print(f"service CPU={100*cpu/ticks/(now-start):.0f}% RSS={sum(v[1] for v in current.values())//1048576} MiB processes={len(current)}")
-    previous, start = current, now
-for line in Path("/proc/meminfo").read_text().splitlines():
-    if line.startswith(("MemAvailable:", "SwapTotal:", "SwapFree:")):
-        print(line)
+    cpu = sum(max(0, v[0] - previous[p][0])
+              for p, v in current.items() if p in previous)
+    cpus.append(100 * cpu / ticks / (now - last))
+    rss.append(sum(v[1] for v in current.values()) / 1048576)
+    previous, last = current, now
+    state = stt()
+    timing, transcript = state.get("last_worker_timing"), state.get("last_transcription")
+    if timing and timing != last_timing:
+        timings.append(timing)
+        last_timing = timing
+    if transcript and transcript != last_transcript:
+        transcripts.append(transcript)
+        last_transcript = transcript
+
+def summary(values):
+    return {"min": round(min(values), 3), "median": round(statistics.median(values), 3),
+            "max": round(max(values), 3)} if values else None
+
+def metric(rows, key):
+    return summary([r[key] for r in rows if isinstance(r.get(key), (int, float))])
+
+after_audio, after_stt = audio(), stt()
+print("After first 5s CPU %", [round(x) for x in cpus[:5]], "RSS MiB", [round(x) for x in rss[:5]])
+print("After 30s CPU %", summary(cpus), "RSS MiB", summary(rss))
+print("Memory kB before/after sample", mem_before, memory())
+print("Audio delta", {k: counter_delta(audio_before, after_audio, k)
+                      for k in ("blocks", "dropped_frames", "overflows", "stalls", "stream_restarts")})
+print("Active model", after_stt.get("active_model"))
+print("Startup metrics", after_stt.get("startup_metrics"))
+print("Observed last transcription elapsed seconds (may include speech/cloud)", metric(transcripts, "elapsed_s"))
+print("Observed local frame RPC total seconds", metric(timings, "frame_rpc_seconds"))
+print("Observed maximum frame RPC seconds", metric(timings, "max_frame_rpc_seconds"))
+print("Observed finalization RPC seconds", metric(timings, "finish_rpc_seconds"))
+print("Observed timing/transcription updates", len(timings), len(transcripts))
+# Existing offline diagnostic records have no reliable execution timestamp.
+history = []
 try:
-    with urllib.request.urlopen("http://127.0.0.1:8080/settings", timeout=3) as response:
-        stt = json.load(response).get("local_stt") or {}
-    print("STT", {k: stt.get(k) for k in ("active_model", "load_seconds", "startup_metrics", "last_worker_timing")})
-except (OSError, ValueError):
-    print("STT settings unavailable on port 8080")
-args = ["journalctl", "-u", "pi-con.service", "--since", "24 hours ago", "-n", "2000", "--no-pager", "-o", "cat"]
+    path = Path("/home/pi-con/pi-con/.state/stt-diagnostics/results.jsonl")
+    with path.open("rb") as f:
+        f.seek(0, 2)
+        offset = max(0, f.tell() - 262144)
+        f.seek(offset)
+        if offset:
+            f.readline()
+        for line in f:
+            try:
+                row = json.loads(line)
+                if row.get("model") == "zipformer-fr" and row.get("source") == "local":
+                    history.append(row)
+            except (ValueError, AttributeError):
+                pass
+except OSError:
+    pass
+history = history[-10:]
+print("Existing offline Zipformer diagnostics, undated and not assigned to before/after",
+      {"count": len(history), "elapsed_s": metric(history, "elapsed_s"),
+       "cpu_seconds": metric(history, "cpu_seconds"), "rss_peak_bytes": metric(history, "rss_peak_bytes")})
+args = ["journalctl", "-u", "pi-con.service", "--since", "@" + str(started),
+        "-n", "2000", "--no-pager", "-o", "cat"]
 logs = run(["sudo", "-n", *args])
 if logs.returncode:
     logs = run(args)
@@ -179,9 +281,11 @@ if logs.returncode:
     print("Journal unavailable")
 else:
     lines = logs.stdout.lower().splitlines()
-    for label, term in [("worker timeout", "response timed out"), ("worker failure", "local stt worker failed"),
-                        ("load failure", "could not start"), ("audio drops", "audio queue full"),
-                        ("audio overflow", "input overflow")]:
-        print(label, sum(term in line for line in lines))
+    for label, term in [("worker timeouts", "response timed out"),
+                        ("worker failures", "local stt worker failed"),
+                        ("load failures", "could not start"),
+                        ("audio drop log entries", "audio queue full"),
+                        ("audio overflows", "input overflow")]:
+        print("Sample journal", label, sum(term in line for line in lines))
 PY
 ```

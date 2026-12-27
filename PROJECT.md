@@ -145,9 +145,11 @@ The owner supplied the pre-correction Raspberry baseline on 2026-12-27.
 The five-second sample showed 47–53% service CPU, stable 632 MiB RSS and no
 observed hardware saturation. The journal sample reported zero worker
 timeouts and four audio drops. Zipformer and its parameters remain unchanged.
-The targeted corrections passed 25 local tests and are ready for deployment
-after owner approval. The existing experimental alternative-engine selector
-remains separate. See
+The targeted corrections passed 25 local tests. The owner confirmed
+`DEPLOY=PASS` for `43c50c0cf43dd181c3b547ec0bea7c6b2fced69c` on
+2026-12-27 at 21:21. A read-only comparison command is documented for
+optional post-deployment measurement. Its results are pending. The existing
+experimental alternative-engine selector remains separate. See
 [local speech handling](documentation/02-audio-and-speech-to-text.md) and
 [previous measurements](documentation/10-transcription-options.md).
 
