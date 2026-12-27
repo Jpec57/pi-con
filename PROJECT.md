@@ -121,9 +121,23 @@ Recommendation: **ReSpeaker XVF3800** for the assistant itself; if spoken replie
 
 ## Roadmap / status
 
-Development and deployment have been simplified. V3 retirement is complete according to the owner. The reference worktree is `/home/don_julius/Development/pi-con-main-review`, using Codex Desktop and the existing ASUS SSH/GCR setup. Deployment does not require tests, HTTP checks or a backup. Those tools remain available on demand. The display installer supports explicit backup, verification and restoration. See [deployment operations](documentation/08-deployment-and-operations.md). The managed runtime may still restrict LAN or agent access; the ASUS terminal can run the installed launchers.
+### Simplification closeout — 2026-12-27
 
-Resume the functional roadmap after owner approval and deployment. The existing phases below remain the project priorities.
+The owner confirmed a successful production deployment of
+`ba8064f6e6dc5af571befd5df4042bd24a758051` at 20:48, with `DEPLOY=PASS`.
+The reference worktree is `/home/don_julius/Development/pi-con-main-review`.
+The nine objectives are closed for this phase.
+
+Codex Desktop retains its managed restrictions. Its runtime may still block
+LAN or GCR-agent access, even when a launcher rule allows a command. The owner
+used the ASUS terminal for deployment. No sandbox bypass or new approval
+mechanism is part of the project. See [deployment operations](documentation/08-deployment-and-operations.md).
+
+Next functional priority — investigate the intermittent local STT worker
+timeouts reported on the Pi in the latest functional log. Start with a
+targeted reproduction and the existing STT diagnostics, then address the
+identified cause. The experimental alternative-engine selector remains
+separate until its results are validated on the target hardware.
 
 Phase 1: wake word
 - [x] Fix crash `Could not open .../alexa_v0.1.tflite` (missing model files)
@@ -132,7 +146,7 @@ Phase 1: wake word
 - [x] SSH deploy script (native + systemd) and a test-only GitHub Actions workflow
 - [x] Web UI (events, SSE, page) verified natively with `--wav` replay and in a browser; 12 unit tests
 - [ ] Verify wake word on the Mac with a real microphone
-- [ ] First deploy to the Pi with `./scripts/deploy.sh`
+- [x] Deploy to the Pi (latest owner-confirmed deployment on 2026-12-27)
 - [ ] Buy microphone, verify capture and detection on the Pi
 - [ ] Tune threshold; decide if `hey_jarvis` is acceptable or a French wake word is needed
 

@@ -6,6 +6,27 @@ The owner confirmed that V3 retirement succeeded. Pi-Con was active, the install
 
 The reference checkout is `/home/don_julius/Development/pi-con-main-review`. Use Codex Desktop and retain the managed permissions. The runtime can restrict the GCR socket or LAN access even when an execpolicy rule allows a launcher. Do not bypass these restrictions. The ASUS terminal remains available to the owner.
 
+## Closeout — 2026-12-27
+
+The owner reported `DEPLOY=PASS` for commit
+`ba8064f6e6dc5af571befd5df4042bd24a758051` at 20:48 on ASUS.
+This is the production confirmation; no additional deployment is required.
+
+| Objective | Outcome |
+|---|---|
+| 1. Codex | Desktop and managed permissions retained. Runtime access to LAN/GCR can still be restricted; use the ASUS terminal for deployment. |
+| 2. HTTP delay | No mandatory readiness wait during deployment. |
+| 3. SSH | Existing dedicated configuration and GCR agent retained. |
+| 4. V3 | Retirement previously confirmed by the owner; no V3 operation repeated. |
+| 5. Sudoers | Experimental profile removal previously confirmed; no privilege changes. |
+| 6. Transactions | Historical cleanup previously confirmed; no transaction framework added. |
+| 7. Tests | Existing tests remain available for targeted development checks. |
+| 8. HTTP validation | `picon-health` remains an independent diagnostic and cannot trigger rollback. |
+| 9. Display | Installation has no automatic backup or verification; explicit backup, verification and restoration remain available. |
+
+The functional roadmap resumes in `PROJECT.md`. The next priority is the
+intermittent local STT worker timeout reported in the functional log.
+
 ## Standard deployment
 
 The installed `picon-deploy` resolves the reference checkout's committed HEAD once and archives that exact commit. It prints the SHA before transfer and never deploys uncommitted changes. Review the SHA before approving deployment. No push is required. The installed launcher is a root-owned snapshot; when its source changes, review and install the matching snapshot first with `operations/asus/install.sh` from the reference checkout. The installer does not contact the Pi. It accepts replacement of the known previous Pi-Con launcher and refuses unknown replacements.
